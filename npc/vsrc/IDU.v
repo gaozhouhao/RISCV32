@@ -15,22 +15,11 @@ module IDU(
     input                   in_valid,
     input                   in_ready,
 
-    input           [31:0]  in_src1_data,
-    input           [31:0]  in_src2_data,
-
     input                   in_exu_valid,
-    input                   in_exu_rf_we,
     input                   in_exu_csr_wen,
-    input           [ 4:0]  in_exu_rd,
-
-    input                   in_lsu_pending_valid,
-    input                   in_lsu_rf_we,
-    input           [ 4:0]  in_lsu_rd,
 
     input                   in_wbu_valid,
-    input                   in_wbu_rf_we,
     input                   in_wbu_csr_wen,
-    input           [ 4:0]  in_wbu_rd,
 
     output                  out_ready,
     output                  out_valid,
@@ -65,10 +54,8 @@ module IDU(
     output          [31:0]  out_shamt,
     output          [11:0]  out_csr_addr,
 
-    output          [31:0]  out_src1_data,
-    output          [31:0]  out_src2_data,
-    output          [ 4:0]  rf_raddr1,
-    output          [ 4:0]  rf_raddr2,
+    output  reg             out_uses_rs1,
+    output  reg             out_uses_rs2,
     output  reg             out_exception_valid,
     output  reg     [31:0]  out_exception_cause
 );
@@ -87,12 +74,7 @@ assign funct3 = in_inst[14:12];
 assign funct7 = in_inst[31:25];
 
 assign rs1_idx = in_inst[19:15];
-assign rs2_idx = in_inst[24:20];
 
-assign rf_raddr1 = rs1_idx;
-assign rf_raddr2 = rs2_idx;
-assign src1_data = in_src1_data;
-assign src2_data = in_src2_data;
 assign rd   = in_inst[11:7];
 
 assign immI = {{20{in_inst[31]}},in_inst[31:20]};
@@ -124,7 +106,6 @@ assign out_ready =
     !redirect_fire &&
     !trap_pending &&
     (!out_valid || in_ready) &&
-    !raw_hazard &&
     !csr_redirect_hazard &&
     !fence_pending;
 
@@ -150,13 +131,10 @@ reg     [ 1:0]  alu_src2_sel;
 reg     [ 1:0]  alu_src1_sel;
 reg     [ 3:0]  alu_op      ;
 reg     [ 4:0]  rs1_idx     ;
-reg     [ 4:0]  rs2_idx     ;
 reg     [ 4:0]  rd          ;
 reg     [31:0]  imm         ;
 reg     [31:0]  shamt       ;
 reg     [11:0]  csr_addr    ;
-reg     [31:0]  src1_data   ;
-reg     [31:0]  src2_data   ;
 reg             exception_valid;
 reg     [31:0]  exception_cause;
 
@@ -259,8 +237,8 @@ always @(posedge clk) begin
         out_imm             <=  imm             ;
         out_shamt           <=  shamt           ;
         out_csr_addr        <=  csr_addr        ;
-        out_src1_data       <=  src1_data       ;
-        out_src2_data       <=  src2_data       ;
+        out_uses_rs1        <=  uses_rs1        ;
+        out_uses_rs2        <=  uses_rs2        ;
         out_pc              <=  in_pc           ;
         out_predicted_next_pc <=  in_predicted_next_pc;
         out_inst            <=  in_inst         ;
@@ -494,66 +472,8 @@ always @(*) begin
     endcase
 end
 
-wire producer_match_rs1;
-wire producer_match_rs2;
-
-wire raw_hazard_rs1;
-wire raw_hazard_rs2;
-wire raw_hazard;
 wire csr_redirect_consumer;
 wire csr_redirect_hazard;
-
-assign producer_match_rs1 =
-       (out_valid && out_rf_we &&
-        (out_rd != 5'd0) &&
-        (out_rd == rs1_idx))
-
-    || (in_exu_valid && in_exu_rf_we &&
-        (in_exu_rd != 5'd0) &&
-        (in_exu_rd == rs1_idx))
-
-    || (in_lsu_pending_valid && in_lsu_rf_we &&
-        (in_lsu_rd != 5'd0) &&
-        (in_lsu_rd == rs1_idx))
-
-    || (in_wbu_valid && in_wbu_rf_we &&
-        (in_wbu_rd != 5'd0) &&
-        (in_wbu_rd == rs1_idx));
-
-assign producer_match_rs2 =
-       (out_valid && out_rf_we &&
-        (out_rd != 5'd0) &&
-        (out_rd == rs2_idx))
-
-    || (in_exu_valid && in_exu_rf_we &&
-        (in_exu_rd != 5'd0) &&
-        (in_exu_rd == rs2_idx))
-
-    || (in_lsu_pending_valid && in_lsu_rf_we &&
-        (in_lsu_rd != 5'd0) &&
-        (in_lsu_rd == rs2_idx))
-
-    || (in_wbu_valid && in_wbu_rf_we &&
-        (in_wbu_rd != 5'd0) &&
-        (in_wbu_rd == rs2_idx));
-
-assign raw_hazard_rs1 =
-    in_valid &&
-    uses_rs1 &&
-    !exception_valid &&
-    (rs1_idx != 5'd0) &&
-    producer_match_rs1;
-
-assign raw_hazard_rs2 =
-    in_valid &&
-    uses_rs2 &&
-    !exception_valid &&
-    (rs2_idx != 5'd0) &&
-    producer_match_rs2;
-
-assign raw_hazard =
-    !exception_valid &&
-    (raw_hazard_rs1 || raw_hazard_rs2);
 
 assign csr_redirect_consumer =
     in_valid &&

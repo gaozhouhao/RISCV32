@@ -184,10 +184,9 @@ wire    [ 4:0]  idu_rd;
 wire    [31:0]  idu_imm;
 wire    [31:0]  idu_shamt;
 wire    [11:0]  idu_csr_addr;
-wire    [31:0]  idu_src1_data;
-wire    [31:0]  idu_src2_data;
-wire    [ 4:0]  idu_rf_raddr1;
-wire    [ 4:0]  idu_rf_raddr2;
+
+wire            idu_uses_rs1;
+wire            idu_uses_rs2;
 
 //  EXU Output
 wire            exu_is_load;
@@ -206,6 +205,8 @@ wire    [11:0]  exu_csr_addr;
 wire    [31:0]  exu_src1_data;
 wire            exu_rf_we;
 wire    [ 4:0]  exu_rd;
+wire    [ 4:0]  exu_rf_raddr1;
+wire    [ 4:0]  exu_rf_raddr2;
 wire            exu_redirect_fire;
 wire    [31:0]  exu_redirect_fire_pc;
 wire    [31:0]  exu_pc;
@@ -318,25 +319,14 @@ IDU idu(
     .in_wbu_redirect_fire(wbu_redirect_fire),
     .in_wbu_redirect_pc(wbu_redirect_fire_pc),
     .in_fencei_flush_done(ifu_fencei_flush_done),
-    .in_src1_data(wbu_src1_data),
-    .in_src2_data(wbu_src2_data),
     .in_valid   (ifu_to_idu_valid),
     .in_ready   (exu_to_idu_ready),
 
-    
     .in_exu_valid(exu_to_lsu_valid),
-    .in_exu_rf_we(exu_rf_we),
     .in_exu_csr_wen(exu_csr_wen),
-    .in_exu_rd  (exu_rd),
-
-    .in_lsu_pending_valid(lsu_pending_valid),
-    .in_lsu_rf_we   (lsu_rf_we),
-    .in_lsu_rd      (lsu_rd),
 
     .in_wbu_valid   (wbu_commit_valid),
-    .in_wbu_rf_we(wbu_commit_wen),
     .in_wbu_csr_wen(lsu_csr_wen),
-    .in_wbu_rd(wbu_commit_rd),
 
     .out_valid(idu_to_exu_valid),
     .out_ready(idu_to_ifu_ready),
@@ -369,10 +359,8 @@ IDU idu(
     .out_imm(idu_imm),
     .out_shamt(idu_shamt),
     .out_csr_addr(idu_csr_addr),
-    .out_src1_data(idu_src1_data),
-    .out_src2_data(idu_src2_data),
-    .rf_raddr1(idu_rf_raddr1),
-    .rf_raddr2(idu_rf_raddr2)
+    .out_uses_rs1(idu_uses_rs1),
+    .out_uses_rs2(idu_uses_rs2)
 );
 
 
@@ -398,10 +386,20 @@ EXU exu(
     .in_is_load(idu_is_load),
     .in_is_store(idu_is_store),
     .in_is_fencei(idu_is_fencei),
-    .in_src1_data(idu_src1_data),
-    .in_src2_data(idu_src2_data),
+    .in_src1_data(wbu_src1_data),
+    .in_src2_data(wbu_src2_data),
+    .in_uses_rs1(idu_uses_rs1),
+    .in_uses_rs2(idu_uses_rs2),
 
     .in_rd(idu_rd),
+    .in_lsu_pending_valid(lsu_pending_valid),
+    .in_lsu_rd(lsu_rd),
+    .in_lsu_rf_we(lsu_rf_we),
+    .in_lsu_exception_valid(lsu_exception_valid),
+    .in_wbu_valid(wbu_commit_valid),
+    .in_wbu_rf_we(wbu_commit_wen),
+    .in_wbu_rd(wbu_commit_rd),
+    .in_wbu_wdata(wbu_commit_wdata),
     .in_imm(idu_imm),
     .in_shamt(idu_shamt),
     
@@ -413,7 +411,6 @@ EXU exu(
     .in_csr_wen(idu_csr_wen),
     .in_csr_op_sel(idu_csr_op_sel),
     .in_is_mret(idu_is_mret),
-
 
     .in_ready(lsu_to_exu_ready),
     .in_valid(idu_to_exu_valid),
@@ -450,6 +447,8 @@ EXU exu(
     .out_bp_taken(exu_bp_taken),
 
     .out_rf_we(exu_rf_we),
+    .out_rf_raddr1(exu_rf_raddr1),
+    .out_rf_raddr2(exu_rf_raddr2),
     .out_ready(exu_to_idu_ready),
     .out_valid(exu_to_lsu_valid)
 
@@ -530,8 +529,8 @@ WBU wbu (
     .in_waddr(lsu_rd),
     .in_rf_we(lsu_rf_we),
     .in_valid(lsu_to_wbu_valid),
-    .in_raddr1(idu_rf_raddr1),
-    .in_raddr2(idu_rf_raddr2),
+    .in_raddr1(exu_rf_raddr1),
+    .in_raddr2(exu_rf_raddr2),
     .commit_ready(1'b1),
     .commit_valid(wbu_commit_valid),
     .commit_fire(wbu_commit_fire),

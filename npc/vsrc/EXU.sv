@@ -28,8 +28,18 @@ module EXU (
     input           [11:0]      in_csr_addr,
     input   wire    [31:0]      in_src1_data,
     input   wire    [31:0]      in_src2_data,
+    input                       in_uses_rs1,
+    input                       in_uses_rs2,
     input   wire    [4:0]       in_rd,
-    input   reg     [31:0]      in_imm,
+    input   wire                in_lsu_pending_valid,
+    input   wire    [ 4:0]      in_lsu_rd,
+    input   wire                in_lsu_rf_we,
+    input   wire                in_lsu_exception_valid,
+    input   wire                in_wbu_valid,
+    input   wire                in_wbu_rf_we,
+    input   wire    [ 4:0]      in_wbu_rd,
+    input   wire    [31:0]      in_wbu_wdata,
+    input   wire    [31:0]      in_imm,
     input           [31:0]      in_shamt,
     input   reg     [2:0]       in_branch_op,
     input   reg     [ 2:0]      in_load_size,
@@ -67,6 +77,8 @@ module EXU (
 
     output                      out_rf_we,
     output          [ 4:0]      out_rd,
+    output          [ 4:0]      out_rf_raddr1,
+    output          [ 4:0]      out_rf_raddr2,
     output                      out_ready,
     output                      out_valid
 );
@@ -131,7 +143,7 @@ always @(posedge clk) begin
                 out_csr_wen         <= in_csr_wen       ;
                 out_csr_op_sel      <= in_csr_op_sel    ;
                 out_csr_addr        <= in_csr_addr      ;
-                out_src1_data       <= in_src1_data     ;
+                out_src1_data       <= rs1_data         ;
                 out_load_size       <= in_load_size     ;
                 out_store_size      <= in_store_size    ;
                 out_rf_we           <= in_rf_we         ;
@@ -163,24 +175,63 @@ wire    [31:0]  resolved_npc;
 reg     [31:0]  wb_data;
 wire    [31:0]  store_data;
 wire    [31:0]  alu_result;
+wire    [ 4:0]  rs1_idx;
+wire    [ 4:0]  rs2_idx;
+wire            rs1_match_exu;
+wire            rs1_match_lsu;
+wire            rs1_match_wbu;
+wire            rs2_match_exu;
+wire            rs2_match_lsu;
+wire            rs2_match_wbu;
+wire            exu_data_ready;
+wire    [ 1:0]  rs1_forward_sel;
+wire    [ 1:0]  rs2_forward_sel;
+wire            rs1_stall;
+wire            rs2_stall;
+wire            raw_stall;
+reg     [31:0]  rs1_data;
+reg     [31:0]  rs2_data;
 reg             branch_taken;
 reg     [31:0]  alu_src1;
 reg     [31:0]  alu_src2;
 reg     [ 3:0]  alu_flags;
 
+localparam [1:0] FWD_ORIG = 2'b00;
+localparam [1:0] FWD_EXU  = 2'b01;
+localparam [1:0] FWD_WBU  = 2'b10;
+localparam [1:0] FWD_WAIT = 2'b11;
+
 always @(*) begin
-    alu_src1 = in_src1_data;
-    alu_src2 = in_src2_data;
+    case (rs1_forward_sel)
+        FWD_ORIG:   rs1_data = in_src1_data;
+        FWD_EXU:    rs1_data = out_wb_data;
+        FWD_WBU:    rs1_data = in_wbu_wdata;
+        FWD_WAIT:   rs1_data = 32'b0;
+        default:    rs1_data = 32'b0;
+    endcase
+
+    case (rs2_forward_sel)
+        FWD_ORIG:   rs2_data = in_src2_data;
+        FWD_EXU:    rs2_data = out_wb_data;
+        FWD_WBU:    rs2_data = in_wbu_wdata;
+        FWD_WAIT:   rs2_data = 32'b0;
+        default:    rs2_data = 32'b0;
+    endcase
+end
+
+always @(*) begin
+    alu_src1 = rs1_data;
+    alu_src2 = rs2_data;
 
     case (in_alu_src1_sel)
-        `NPC_RS1_DATA: alu_src1 = in_src1_data;
+        `NPC_RS1_DATA: alu_src1 = rs1_data;
         `NPC_CUR_PC:  alu_src1 = in_pc;
         `NPC_ZERO:  alu_src1 = 32'b0;
         default:;
     endcase
     
     case (in_alu_src2_sel)
-        `NPC_RS2_DATA:    alu_src2 = in_src2_data;
+        `NPC_RS2_DATA: alu_src2 = rs2_data;
         `NPC_IMM:   alu_src2 = in_imm;
         `NPC_SHAMT: alu_src2 = in_shamt;
         default:;
@@ -191,17 +242,97 @@ ALU alu(
     .alu_src1(alu_src1),
     .alu_src2(alu_src2),
     .alu_op(in_alu_op),
-    .src1_data(in_src1_data),
-    .src2_data(in_src2_data),
+    .src1_data(rs1_data),
+    .src2_data(rs2_data),
     .alu_result(alu_result),
     .alu_flags(alu_flags)
 );
 
+    assign rs1_idx = in_inst[19:15];
+    assign rs2_idx = in_inst[24:20];
+    assign out_rf_raddr1 = rs1_idx;
+    assign out_rf_raddr2 = rs2_idx;
 
+    assign out_ready = (!out_valid || in_ready) && !raw_stall;
+    assign store_data = in_is_store ? rs2_data : 32'b0;
+    assign rs1_match_exu = 
+        in_valid &&
+        out_valid &&
+        out_rf_we &&
+        !out_exception_valid &&
+        (out_rd != 5'b0) &&
+        out_rd == rs1_idx;
 
+    assign rs1_match_lsu = 
+        in_valid &&
+        in_lsu_pending_valid &&
+        in_lsu_rf_we &&
+        !in_exception_valid &&
+        !in_lsu_exception_valid &&
+        (in_lsu_rd != 5'b0) &&
+        in_lsu_rd == rs1_idx;
+    
+    assign rs1_match_wbu = 
+        in_valid &&
+        in_wbu_valid &&
+        in_wbu_rf_we &&
+        !in_exception_valid &&
+        (in_wbu_rd != 5'b0) &&
+        in_wbu_rd == rs1_idx;
 
-    assign out_ready = (!out_valid || in_ready);
-    assign store_data = in_is_store ? in_src2_data : 32'b0;
+    assign rs2_match_exu = 
+        in_valid &&
+        out_valid &&
+        out_rf_we &&
+        !out_exception_valid &&
+        (out_rd != 5'b0) &&
+        out_rd == rs2_idx;
+
+    assign rs2_match_lsu = 
+        in_valid &&
+        in_lsu_pending_valid &&
+        in_lsu_rf_we &&
+        !in_exception_valid &&
+        !in_lsu_exception_valid &&
+        (in_lsu_rd != 5'b0) &&
+        in_lsu_rd == rs2_idx;
+    
+    assign rs2_match_wbu = 
+        in_valid &&
+        in_wbu_valid &&
+        in_wbu_rf_we &&
+        !in_exception_valid &&
+        (in_wbu_rd != 5'b0) &&
+        in_wbu_rd == rs2_idx;
+
+    assign exu_data_ready = 
+        out_wb_sel == `NPC_ALU ||
+        out_wb_sel == `NPC_PC4;
+
+    assign rs1_forward_sel =
+        rs1_match_exu ? (exu_data_ready ? FWD_EXU : FWD_WAIT) :
+        rs1_match_lsu ? FWD_WAIT :
+        rs1_match_wbu ? FWD_WBU  :
+                        FWD_ORIG;
+
+    assign rs2_forward_sel =
+        rs2_match_exu ? (exu_data_ready ? FWD_EXU : FWD_WAIT) :
+        rs2_match_lsu ? FWD_WAIT :
+        rs2_match_wbu ? FWD_WBU  :
+                        FWD_ORIG;
+
+    assign rs1_stall = 
+        !in_exception_valid &&
+        in_uses_rs1 &&
+        rs1_forward_sel == FWD_WAIT;
+
+    assign rs2_stall = 
+        !in_exception_valid &&
+        in_uses_rs2 &&
+        rs2_forward_sel == FWD_WAIT;
+
+    assign raw_stall = 
+        rs1_stall || rs2_stall;
 
     wire exu_in_fire;
     wire exu_out_fire;
@@ -281,7 +412,7 @@ assign out_redirect_fire = !reset && exu_in_fire && redirect_valid;
 
 always @(*) begin
     jal_target = in_imm + in_pc;
-    jalr_target = (in_imm + in_src1_data) & ~1;
+    jalr_target = (in_imm + rs1_data) & ~1;
     branch_target = jal_target; 
 end
 
