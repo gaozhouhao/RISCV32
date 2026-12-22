@@ -187,7 +187,10 @@ static int decode_exec(Decode *s) {
         IFDEF(CONFIG_BRANCH_TRACE, branch_trace_push(s->pc, s->pc + imm, taken));
     });
     
-    INSTPAT("0000000 00001 00000 000 00000 11100 11", ebreak, N, NEMUTRAP(s->pc, R(10))); // R(10) is $a0
+    INSTPAT("0000000 00001 00000 000 00000 11100 11", ebreak, N, {
+        IFDEF(CONFIG_TARGET_SHARE, s->dnpc = isa_raise_intr(3, s->pc) & ~3u);
+        NEMUTRAP(s->pc, R(10)); // R(10) is $a0
+    }); // R(10) is $a0
     INSTPAT("0000000 00000 00000 000 00000 11100 11", ecall, N, {s->dnpc = isa_raise_intr(11, s->pc);});
     INSTPAT("??????? ????? ????? 001 ????? 11100 11", csrrw, CSRI, {if(rd !=0) R(rd) = cpu.csr[imm];cpu.csr[imm] = src1;});
     INSTPAT("??????? ????? ????? 010 ????? 11100 11", csrrs, CSRI, {R(rd) = cpu.csr[imm]; if(src1 != 0)cpu.csr[imm] |= src1;});
