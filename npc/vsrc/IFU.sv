@@ -30,28 +30,79 @@ module IFU(
     import "DPI-C" function void get_inst(input int inst);
 `endif
 
+    typedef enum logic [1:0] {
+        AXI_IDLE,
+        AXI_SEND_AR,
+        AXI_WAIT_R
+    } axi_state_t;
+
+    axi_state_t axi_state;
+
+    typedef enum logic [1:0] {
+        FENCEI_IDLE,
+        FENCEI_WAIT,
+        FENCEI_BUSY
+    } fencei_state_t;
+
+    fencei_state_t fencei_state;
+
+    typedef enum logic {
+        IFU_EMPTY,
+        IFU_VALID
+    } ifu_state_t;
+
+    ifu_state_t ifu_state;
+
+    reg [31:0]  fetch_pc;
+
+    reg [31:0]  outstanding_pc;
+    reg [31:0]  outstanding_predicted_next_pc;
+    reg         outstanding_stale;
+
+    reg         exception_pending;
+
+    wire fetch_pc_misaligned = |fetch_pc[1:0];
+
+    wire ifu_ar_fire    = axi.arvalid && axi.arready;
+    wire ifu_r_fire     = axi.rvalid && axi.rready;
+    wire ifu_out_fire   = out_valid && in_ready;
+
+    wire fetch_path_valid =
+        !outstanding_stale &&
+        !in_redirect_fire &&
+        !in_fencei_done &&
+        (fencei_state == FENCEI_IDLE);
+
+    wire can_issue_next =
+        fetch_path_valid &&
+        !fetch_pc_misaligned &&
+        !exception_pending;
+
+`ifdef ARCH_NPC
+    wire can_issue_on_r = 1'b0;
+`else
+    wire can_issue_on_r = can_issue_next;
+`endif
+
+    wire drop_response = ifu_r_fire && !fetch_path_valid;
+
 `ifdef VERILATOR
     always @(posedge clk) begin
         if (!reset) begin
             perf_event(PERF_CYCLE);
             if (out_valid && !in_ready)
                 perf_event(PERF_IFU_STALL);
-            if (axi_state == AXI_WAIT_R && !(axi.rvalid && axi.rready))
+            if (axi_state == AXI_WAIT_R && !axi.rvalid)
                 perf_event(PERF_IFU_MEM_WAIT);
-            if (axi.rvalid && axi.rready) begin
-                get_inst(axi.rdata);
+            if (ifu_r_fire)
                 perf_event(PERF_IFU_FETCH);
-            end
+            if (ifu_out_fire && !out_exception_valid)
+                get_inst(out_inst);
         end
     end
 
     always @(posedge clk) begin
         if (!reset && ifu_out_fire) begin
-            // $display(
-            //     "[PIPE] stage=IFU->IDU pc=%08x inst=%08x valid=%b ready=%b time=%0t",
-            //     out_pc, out_inst, out_valid, in_ready, $time
-            // );
-
             if (!out_exception_valid &&
                 ((out_pc == 32'h00000000) ||
                  (out_inst == 32'h00000000))) begin
@@ -65,48 +116,17 @@ module IFU(
     end
 
     always @(posedge clk) begin
-        if (!reset && ifu_r_fire) begin
-            // $display(
-            //     "[PIPE] stage=IFU-AXI-R pc=%08x inst=%08x valid=%b ready=%b time=%0t",
-            //     fetch_pc, axi.rdata, axi.rvalid, axi.rready, $time
-            // );
-
-            if ((fetch_pc == 32'h00000000) ||
+        if (!reset && ifu_r_fire && !drop_response) begin
+            if ((outstanding_pc == 32'h00000000) ||
                 (axi.rdata == 32'h00000000)) begin
-                $error(
-                    "[PIPE ERROR] stage=IFU-AXI-R pc=%08x inst=%08x valid=%b ready=%b time=%0t",
-                    fetch_pc, axi.rdata, axi.rvalid, axi.rready, $time
+                $warning(
+                    "[PIPE WARN] stage=IFU-AXI-R pc=%08x inst=%08x valid=%b ready=%b time=%0t",
+                    outstanding_pc, axi.rdata, axi.rvalid, axi.rready, $time
                 );
-                $fatal(1);
             end
         end
     end
 `endif
-
-    reg exception_pending;
-    wire fetch_pc_misaligned = |fetch_pc[1:0];
-
-    wire ifu_out_fire;
-    assign ifu_out_fire = out_valid && in_ready;
-
-    wire ifu_ar_fire = axi.arvalid && axi.arready;
-    wire ifu_r_fire  = axi.rvalid && axi.rready;
-
-    reg [31:0] outstanding_pc;
-    reg [31:0] outstanding_predicted_next_pc;
-    reg outstanding_stale;
-
-    wire drop_response = ifu_r_fire && (outstanding_stale || in_redirect_fire);
-
-    typedef enum logic [1:0] {
-        AXI_IDLE,
-        AXI_SEND_AR,
-        AXI_WAIT_R
-    } axi_state_t;
-
-    axi_state_t axi_state;
-
-    reg [31:0] fetch_pc;
 
     assign out_bp_query_pc = fetch_pc;
 
@@ -125,15 +145,9 @@ module IFU(
             case (axi_state)
                 AXI_IDLE: begin
                     outstanding_stale <= 1'b0;
-                    if (ifu_state == IFU_EMPTY &&
-                        fencei_state == FENCEI_IDLE &&
-                        !in_fencei_done &&
-                        !in_redirect_fire &&
-                        !fetch_pc_misaligned &&
-                        !exception_pending) begin
-
-                        axi_state       <= AXI_SEND_AR;
-                        outstanding_pc  <= fetch_pc;
+                    if (ifu_state == IFU_EMPTY && can_issue_next) begin
+                        axi_state                       <= AXI_SEND_AR;
+                        outstanding_pc                  <= fetch_pc;
                         outstanding_predicted_next_pc   <= in_predicted_next_pc;
                     end
                 end
@@ -148,8 +162,16 @@ module IFU(
 
                 AXI_WAIT_R: begin
                     if (ifu_r_fire) begin
-                        axi_state <= AXI_IDLE;
                         outstanding_stale <= 1'b0;
+
+                        if (can_issue_on_r) begin
+                            axi_state                       <= AXI_SEND_AR;
+                            outstanding_pc                  <= fetch_pc;
+                            outstanding_predicted_next_pc   <= in_predicted_next_pc;
+                        end
+                        else begin
+                            axi_state <= AXI_IDLE;
+                        end
                     end
                     else if (in_redirect_fire) begin
                         outstanding_stale <= 1'b1;
@@ -164,14 +186,6 @@ module IFU(
     // ============================================================
     // FENCE.I FSM - Modified
     // ============================================================
-
-    typedef enum logic [1:0] {
-        FENCEI_IDLE,
-        FENCEI_WAIT,
-        FENCEI_BUSY
-    } fencei_state_t;
-
-    fencei_state_t fencei_state;
 
     always @(posedge clk) begin
         if (reset == 1'b1) begin
@@ -190,7 +204,7 @@ module IFU(
                 end
 
                 FENCEI_WAIT: begin
-                    if (axi_state == AXI_IDLE && axi.arready) begin
+                    if (axi_state == AXI_IDLE) begin
                         fencei_state <= FENCEI_BUSY;
                         out_icache_flush <= 1'b1;
                     end
@@ -211,13 +225,6 @@ module IFU(
     // ============================================================
     // IFU FSM - Unchanged
     // ============================================================
-
-    typedef enum logic {
-        IFU_EMPTY,
-        IFU_VALID
-    } ifu_state_t;
-
-    ifu_state_t ifu_state;
 
     always @(posedge clk) begin
         if (reset == 1'b1) begin
@@ -243,39 +250,41 @@ module IFU(
         else if (in_fencei_done) begin
             if (ifu_state == IFU_VALID)
                 fetch_pc <= out_pc;
+            else if (axi_state != AXI_IDLE && !outstanding_stale)
+                fetch_pc <= outstanding_pc;
             ifu_state <= IFU_EMPTY;
             out_exception_valid <= 1'b0;
             out_exception_cause <= 32'b0;
             exception_pending <= 1'b0;
         end
 
+        else if (ifu_r_fire && !drop_response) begin
+            ifu_state               <= IFU_VALID;
+            out_inst                <= axi.rdata;
+            out_pc                  <= outstanding_pc;
+            out_predicted_next_pc   <= outstanding_predicted_next_pc;
+            out_exception_valid     <= 1'b0;
+            out_exception_cause     <= 32'b0;
+        end
+
         else begin
+            if (ifu_ar_fire && fetch_path_valid)
+                fetch_pc <= outstanding_predicted_next_pc;
+
             case (ifu_state)
 
                 IFU_EMPTY: begin
-                    if (fetch_pc_misaligned && !exception_pending) begin
+                    if (axi_state == AXI_IDLE &&
+                        fencei_state == FENCEI_IDLE &&
+                        fetch_pc_misaligned &&
+                        !exception_pending) begin
+
                         ifu_state           <= IFU_VALID;
                         out_pc              <= fetch_pc;
                         out_inst            <= 32'b0;
                         out_exception_valid <= 1'b1;
                         out_exception_cause <= 32'd0;
                         exception_pending   <= 1'b1;
-                    end
-
-                    else if (ifu_r_fire) begin
-                        if (drop_response ||
-                            fencei_state != FENCEI_IDLE) begin
-                            ifu_state <= IFU_EMPTY;
-                        end
-                        else begin
-                            ifu_state <= IFU_VALID;
-                            fetch_pc <= outstanding_predicted_next_pc;
-                            out_inst  <= axi.rdata;
-                            out_pc <= outstanding_pc;
-                            out_predicted_next_pc <= outstanding_predicted_next_pc;
-                            out_exception_valid <= 1'b0;
-                            out_exception_cause <= 32'b0;
-                        end
                     end
                 end
 
@@ -290,7 +299,10 @@ module IFU(
         end
     end
 
-    assign out_valid = (ifu_state == IFU_VALID) && !in_redirect_fire;
+    assign out_valid =
+        (ifu_state == IFU_VALID) &&
+        !in_redirect_fire &&
+        !in_fencei_done;
 
     wire ifu_empty /* verilator public_flat_rd */;
     assign ifu_empty = (ifu_state == IFU_EMPTY);
