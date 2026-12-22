@@ -25,6 +25,8 @@ package perf_pkg;
         PERF_ICACHE_HIT_CYCLES,
         PERF_ICACHE_MISS_CYCLES,
         PERF_ICACHE_MISS_PENALTY,
+
+        PERF_EXU_RAW_STALL,
         PERF_MAX
     } perf_event_t;
     perf_event_t event_id;

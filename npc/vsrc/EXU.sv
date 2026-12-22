@@ -87,6 +87,12 @@ module EXU (
 import perf_pkg::*;
 
 always @(posedge clk) begin
+    if (!reset && !in_flush) begin
+        if (out_valid && !in_ready)
+            perf_event(PERF_EXU_STALL);
+        else if (in_valid && raw_stall)
+            perf_event(PERF_EXU_RAW_STALL);
+    end
     if (in_valid && out_ready) begin
         perf_event(PERF_EXU_DONE);
         if (in_is_branch) begin

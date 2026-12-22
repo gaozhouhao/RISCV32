@@ -86,6 +86,9 @@ module LSU(
     wire in_fire  = in_valid && out_ready;
     wire out_fire = out_valid && in_ready;
 
+    wire in_is_mem      = in_is_load || in_is_store;
+    wire non_mem_fire   = in_fire && !in_is_mem;
+
     typedef enum logic [2:0] {
         LSU_IDLE,
         LSU_READ_ADDR,
@@ -139,8 +142,22 @@ always @(posedge clk) begin
 end
 `endif
 
+    wire in_is_special =
+        in_exception_valid ||
+        in_is_mret ||
+        in_is_fencei ||
+        (in_wb_sel == `NPC_CSR);
 
-    assign out_ready = (lsu_state == LSU_IDLE) && !out_valid;
+    wire out_is_special =
+        out_exception_valid ||
+        out_is_mret ||
+        out_is_fencei ||
+        (out_wb_sel == `NPC_CSR);
+
+    assign out_ready =
+        (lsu_state == LSU_IDLE) &&
+        (!out_valid ||
+         (out_fire && !out_is_special && !in_is_mem && !in_is_special));
 
     always @(posedge clk) begin
         if (reset == 1'b1) begin
@@ -161,7 +178,9 @@ end
                     if (r_fire) lsu_state <= LSU_DONE;
                 end
                 LSU_WRITE_REQ: begin
-                    if (aw_fire && w_fire)  lsu_state <= LSU_WAIT_B;
+                    if ((!axi.awvalid   || aw_fire) &&
+                        (!axi.wvalid    || w_fire))
+                        lsu_state <= LSU_WAIT_B;
                 end
                 LSU_WAIT_B: begin
                     if (b_fire) lsu_state <= LSU_DONE;
@@ -217,7 +236,7 @@ end
         else if (r_fire || b_fire) begin
             out_valid <= 1'b1;
         end
-        else if (in_fire && !in_is_load && !in_is_store) begin
+        else if (non_mem_fire) begin
             out_valid <= 1'b1;
         end
         else if (out_fire) begin
@@ -272,9 +291,9 @@ end
                 endcase
             end
         end
-        if (in_fire && !in_is_load && !in_is_store) begin
+        else if (non_mem_fire) begin
             out_wb_data <= in_wb_data;
-    end
+        end
     end
 
     ///////////////////////////////////////

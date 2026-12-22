@@ -264,6 +264,7 @@ void print_perf_cnt() {
     printf("IFU stall           : %lu\n", perf_cnt[PERF_IFU_STALL]);
     printf("IDU stall           : %lu\n", perf_cnt[PERF_IDU_STALL]);
     printf("EXU stall           : %lu\n", perf_cnt[PERF_EXU_STALL]);
+    printf("EXU RAW stall       : %lu\n", perf_cnt[PERF_EXU_RAW_STALL]);
     printf("LSU stall           : %lu\n", perf_cnt[PERF_LSU_STALL]);
 
     printf("IFU mem wait        : %lu\n", perf_cnt[PERF_IFU_MEM_WAIT]);
