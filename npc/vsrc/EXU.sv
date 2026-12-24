@@ -5,6 +5,7 @@ module EXU (
     input                       in_flush,
     input           [31:0]      in_pc,
     input           [31:0]      in_predicted_next_pc,
+    input           [ 7:0]      in_bp_meta,
     input           [31:0]      in_inst,
     input   wire    [ 1:0]      in_wb_sel,
     input   wire    [ 1:0]      in_alu_src1_sel,
@@ -53,6 +54,7 @@ module EXU (
     output          [31:0]      out_redirect_fire_pc,
 
     output  reg                 out_bp_update_en,
+    output          [ 7:0]      out_bp_meta,
     output  reg     [31:0]      out_bp_pc,
     output  reg     [31:0]      out_bp_target,
     output  reg                 out_bp_taken,
@@ -345,11 +347,13 @@ ALU alu(
     assign exu_in_fire = in_valid && out_ready;
     assign exu_out_fire = out_valid && in_ready;
 
-    assign out_bp_update_en = 
-        !reset &&
+    // A mispredict trains the resolving branch. Only an older redirect kills it.
+    assign out_bp_update_en =
+        !reset && !in_flush && !in_exception_valid &&
         exu_in_fire &&
         valid_cond_branch;
 
+    assign out_bp_meta = in_bp_meta;
     assign out_bp_pc = in_pc;
     assign out_bp_target = branch_target;
     assign out_bp_taken = branch_taken;

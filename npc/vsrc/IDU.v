@@ -5,6 +5,7 @@ module IDU(
     input   reg     [31:0]  in_inst,
     input           [31:0]  in_pc,
     input           [31:0]  in_predicted_next_pc,
+    input           [ 7:0]  in_bp_meta,
     input                   in_exception_valid,
     input           [31:0]  in_exception_cause,
     input                   in_exu_redirect_fire,
@@ -47,6 +48,7 @@ module IDU(
     output  reg     [ 1:0]  out_alu_src1_sel,
     output  reg     [31:0]  out_pc,
     output  reg     [31:0]  out_predicted_next_pc,
+    output  reg     [ 7:0]  out_bp_meta,
     output  reg     [31:0]  out_inst,
     output  reg     [ 3:0]  out_alu_op,
     output          [ 4:0]  out_rd,
@@ -205,11 +207,13 @@ end
 always @(posedge clk) begin
     if (reset == 1'b1) begin
         out_valid <= 1'b0;
+        out_bp_meta <= 8'b0;
         out_exception_valid <= 1'b0;
         out_exception_cause <= 32'b0;
     end
     else if (redirect_fire) begin
         out_valid <= 1'b0;
+        out_bp_meta <= 8'b0;
         out_exception_valid <= 1'b0;
         out_exception_cause <= 32'b0;
     end
@@ -241,6 +245,7 @@ always @(posedge clk) begin
         out_uses_rs2        <=  uses_rs2        ;
         out_pc              <=  in_pc           ;
         out_predicted_next_pc <=  in_predicted_next_pc;
+        out_bp_meta         <=  in_bp_meta      ;
         out_inst            <=  in_inst         ;
         out_exception_valid <=  exception_valid;
         out_exception_cause <=  exception_cause;

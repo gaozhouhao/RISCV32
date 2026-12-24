@@ -219,10 +219,14 @@ wire    [31:0]  exu_exception_cause;
 // Branch Predictor
 wire    [31:0]  ifu_bp_query_pc;
 wire    [31:0]  bp_ifu_pred_pc;
+wire    [ 7:0]  bp_ifu_meta;
 wire    [31:0]  ifu_predicted_next_pc;
+wire    [ 7:0]  ifu_bp_meta;
 wire    [31:0]  idu_predicted_next_pc;
+wire    [ 7:0]  idu_bp_meta;
 
 wire            exu_bp_update_en;
+wire    [ 7:0]  exu_bp_meta;
 wire    [31:0]  exu_bp_pc;
 wire    [31:0]  exu_bp_target;
 wire            exu_bp_taken;
@@ -275,8 +279,10 @@ branch_predictor bp (
 
     .ifu_pc_i           (ifu_bp_query_pc),
     .ifu_pred_pc_o      (bp_ifu_pred_pc),
+    .ifu_bp_meta_o      (bp_ifu_meta),
 
     .exu_update_en_i    (exu_bp_update_en),
+    .exu_bp_meta_i      (exu_bp_meta),
     .exu_pc_i           (exu_bp_pc),
     .exu_target_i       (exu_bp_target),
     .exu_taken_i        (exu_bp_taken)
@@ -290,10 +296,12 @@ IFU ifu(
     .in_ready   (idu_to_ifu_ready),
     .in_fencei_done(wbu_fencei_done),
     .in_predicted_next_pc(bp_ifu_pred_pc),
+    .in_bp_meta(bp_ifu_meta),
 
     .out_pc     (ifu_pc),
     .out_bp_query_pc(ifu_bp_query_pc),
     .out_predicted_next_pc(ifu_predicted_next_pc),
+    .out_bp_meta(ifu_bp_meta),
 
     .in_redirect_pc(idu_redirect_pc),
     .in_redirect_fire(idu_redirect_fire),
@@ -312,6 +320,7 @@ IDU idu(
     .in_inst    (inst),
     .in_pc      (ifu_pc),
     .in_predicted_next_pc(ifu_predicted_next_pc),
+    .in_bp_meta(ifu_bp_meta),
     .in_exception_valid(ifu_exception_valid),
     .in_exception_cause(ifu_exception_cause),
     .in_exu_redirect_fire(exu_redirect_fire),
@@ -334,6 +343,7 @@ IDU idu(
     .out_redirect_pc(idu_redirect_pc),
     .out_pc(idu_pc),
     .out_predicted_next_pc(idu_predicted_next_pc),
+    .out_bp_meta(idu_bp_meta),
     .out_inst(idu_inst),
     .out_exception_valid(idu_exception_valid),
     .out_exception_cause(idu_exception_cause),
@@ -370,6 +380,7 @@ EXU exu(
     .in_flush(wbu_redirect_fire),
     .in_pc(idu_pc),
     .in_predicted_next_pc(idu_predicted_next_pc),
+    .in_bp_meta(idu_bp_meta),
     .in_inst(idu_inst),
     .in_rf_we(idu_rf_we),
     .in_wb_sel(idu_wb_sel),
@@ -442,6 +453,7 @@ EXU exu(
     .out_redirect_fire_pc(exu_redirect_fire_pc),
 
     .out_bp_update_en(exu_bp_update_en),
+    .out_bp_meta(exu_bp_meta),
     .out_bp_pc(exu_bp_pc),
     .out_bp_target(exu_bp_target),
     .out_bp_taken(exu_bp_taken),

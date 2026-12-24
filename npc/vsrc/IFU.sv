@@ -10,12 +10,14 @@ module IFU(
     input       [31:0]      in_redirect_pc,
     input                   in_redirect_fire,
     input       [31:0]      in_predicted_next_pc,
+    input       [ 7:0]      in_bp_meta,
     input                   in_ready,
 
     output reg  [31:0]      out_pc/* verilator public_flat_rd */,
     output reg  [31:0]      out_inst,
     output      [31:0]      out_bp_query_pc,
     output reg  [31:0]      out_predicted_next_pc,
+    output reg  [ 7:0]      out_bp_meta,
     output reg              out_icache_flush,
     output reg              out_fencei_flush_done,
 
@@ -57,6 +59,7 @@ module IFU(
 
     reg [31:0]  outstanding_pc;
     reg [31:0]  outstanding_predicted_next_pc;
+    reg [ 7:0]  outstanding_bp_meta;
     reg         outstanding_stale;
 
     reg         exception_pending;
@@ -139,6 +142,7 @@ module IFU(
             axi_state       <= AXI_IDLE;
             outstanding_pc  <= `RESET_PC;
             outstanding_predicted_next_pc   <= 32'b0;
+            outstanding_bp_meta <= 8'b0;
             outstanding_stale <= 1'b0;
         end
         else begin
@@ -149,6 +153,7 @@ module IFU(
                         axi_state                       <= AXI_SEND_AR;
                         outstanding_pc                  <= fetch_pc;
                         outstanding_predicted_next_pc   <= in_predicted_next_pc;
+                        outstanding_bp_meta             <= in_bp_meta;
                     end
                 end
 
@@ -168,6 +173,7 @@ module IFU(
                             axi_state                       <= AXI_SEND_AR;
                             outstanding_pc                  <= fetch_pc;
                             outstanding_predicted_next_pc   <= in_predicted_next_pc;
+                            outstanding_bp_meta             <= in_bp_meta;
                         end
                         else begin
                             axi_state <= AXI_IDLE;
@@ -234,6 +240,7 @@ module IFU(
             out_pc <= 32'b0;
             out_inst <= 32'b0;
             out_predicted_next_pc <= 32'b0;
+            out_bp_meta <= 8'b0;
             out_exception_valid <= 1'b0;
             out_exception_cause <= 32'b0;
             exception_pending <= 1'b0;
@@ -242,6 +249,7 @@ module IFU(
         else if (in_redirect_fire) begin
             ifu_state <= IFU_EMPTY;
             fetch_pc <= in_redirect_pc;
+            out_bp_meta <= 8'b0;
             out_exception_valid <= 1'b0;
             out_exception_cause <= 32'b0;
             exception_pending <= 1'b0;
@@ -253,6 +261,7 @@ module IFU(
             else if (axi_state != AXI_IDLE && !outstanding_stale)
                 fetch_pc <= outstanding_pc;
             ifu_state <= IFU_EMPTY;
+            out_bp_meta <= 8'b0;
             out_exception_valid <= 1'b0;
             out_exception_cause <= 32'b0;
             exception_pending <= 1'b0;
@@ -263,6 +272,7 @@ module IFU(
             out_inst                <= axi.rdata;
             out_pc                  <= outstanding_pc;
             out_predicted_next_pc   <= outstanding_predicted_next_pc;
+            out_bp_meta             <= outstanding_bp_meta;
             out_exception_valid     <= 1'b0;
             out_exception_cause     <= 32'b0;
         end
@@ -282,6 +292,7 @@ module IFU(
                         ifu_state           <= IFU_VALID;
                         out_pc              <= fetch_pc;
                         out_inst            <= 32'b0;
+                        out_bp_meta         <= 8'b0;
                         out_exception_valid <= 1'b1;
                         out_exception_cause <= 32'd0;
                         exception_pending   <= 1'b1;
