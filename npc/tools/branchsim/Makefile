@@ -5,11 +5,17 @@ BATCH_MODE ?= 0
 OFFSET_WIDTH ?= 2
 INDEX_WIDTH  ?= 5
 SET_WIDTH    ?= 5
+PHT_INDEX_WIDTH ?= 7
+GHR_WIDTH       ?= 4
+LHT_INDEX_WIDTH ?= 5
+LHR_WIDTH       ?= 2
 
 CPPSRCS = $(wildcard *.c)
 CPPSRCS += $(wildcard *.cpp)
 
 CPPFLAGS = -g -O0 -std=c++11 -DOFFSET_WIDTH=$(OFFSET_WIDTH) -DINDEX_WIDTH=$(INDEX_WIDTH) -DSET_WIDTH=$(SET_WIDTH)
+CPPFLAGS += -DPHT_INDEX_WIDTH=$(PHT_INDEX_WIDTH) -DGHR_WIDTH=$(GHR_WIDTH)
+CPPFLAGS += -DLHT_INDEX_WIDTH=$(LHT_INDEX_WIDTH) -DLHR_WIDTH=$(LHR_WIDTH)
 
 ifeq ($(BATCH_MODE), 1)
   CPPFLAGS += -DBATCH_MODE
@@ -17,6 +23,9 @@ endif
 
 run:
 	gcc $(CPPSRCS) $(CPPFLAGS) -o $(IMAGE)
+ifeq ($(BATCH_MODE), 1)
+	@mkdir -p results
+endif
 	./$(IMAGE)
 
 clean:
