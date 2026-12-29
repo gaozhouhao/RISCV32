@@ -1,0 +1,75 @@
+#pragma once
+#include "model.hpp"
+#include <systemc>
+
+namespace rv {
+class Core : public sc_core::sc_module {
+public:
+    sc_core::sc_in<bool> clk{"clk"}, reset{"reset"};
+    Sample sample;
+    Stats stats;
+    std::string uart;
+
+#if SC_VERSION_MAJOR < 3
+    SC_HAS_PROCESS(Core);
+#endif
+    Core(sc_core::sc_module_name name, Config cfg, const std::vector<Word>& image);
+
+private:
+    enum class Op { Alu, Imm, Lui, Auipc, Jal, Jalr, Branch, Load, Store,
+                    Csr, Mret, FenceI, Trap, Nop };
+    struct Slot {
+        bool valid{}, write{}, csr_write{}, use1{}, use2{};
+        Op op = Op::Nop;
+        Word pc{}, inst{}, pred{}, imm{}, cause{};
+        Word result{}, next{}, addr{}, a{}, b{};
+        unsigned rd() const { return (inst >> 7) & 31; }
+        unsigned f3() const { return (inst >> 12) & 7; }
+        unsigned rs1() const { return (inst >> 15) & 31; }
+        unsigned rs2() const { return (inst >> 20) & 31; }
+        bool control() const { return op == Op::Trap || op == Op::Mret; }
+        bool memory() const { return op == Op::Load || op == Op::Store; }
+    };
+    enum Fetch { Idle, Send, Waiting };
+    enum Fence { Open, Drain, Flush };
+    enum Lsu { Free, LoadAddr, LoadData, StoreReq, StoreResp, Complete };
+    enum Client { None, Data, Instr };
+    enum Cache { Lookup, Response, RefillAddr = 3, RefillData };
+    struct State {
+        // Pipeline registers at IF/ID, ID/EX, EX/LS and LS/WB.
+        Slot f, d, x, w;
+        Word fetch_pc = base, request = base, predicted{};
+        Fetch fetch = Idle;
+        bool stale{}, exception_pending{}, trap_pending{}, fence_pending{}, flush_done{};
+        Fence fence = Open;
+        Lsu lsu = Free;
+        Client grant = None, owner = None;
+        unsigned remaining{}, beat{};
+        bool aw_sent{}, w_sent{}, bvalid{};
+        Word store_data{}, store_mask{};
+        Word bus_addr{}, read_data{};
+        Cache cache = Lookup;
+        Word cache_data{};
+    } s;
+    struct Entry { bool valid{}; Word pc{}, target{}, count{}; };
+    struct Line { bool valid{}; Word number{}; std::array<Word, 4> data{}; };
+    Config cfg;
+    Memory ram;
+    std::vector<Entry> bp;
+    std::vector<Line> lines;
+    std::array<Word, 16> regs{};
+    Word status = 0x1800, tvec{}, epc{}, cause{};
+    uint64_t counter{};
+
+    static Slot decode(Word pc, Word inst, Word pred);
+    static Slot execute(Slot d, Word a, Word b, bool& taken);
+    Word predict(Word pc) const;
+    void train(const Slot& x, bool taken);
+    Word csr_read(Word addr) const;
+    void commit();
+    void advance_bus(State& next, bool response_ready);
+    void advance_store(State& next);
+    void advance_fetch(State& next, bool response_ready);
+    void tick();
+};
+} // namespace rv

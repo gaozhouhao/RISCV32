@@ -1,0 +1,165 @@
+#include "core.hpp"
+#include <charconv>
+#include <filesystem>
+#include <fstream>
+#include <iomanip>
+#include <iostream>
+#include <stdexcept>
+
+namespace {
+using namespace rv;
+struct Field { const char* name; Word Sample::*ptr; };
+#define FIELD(x) {#x, &Sample::x}
+constexpr Field fields[] = {
+    FIELD(fetch_pc), FIELD(prediction), FIELD(if_state), FIELD(stale), FIELD(fence_state),
+    FIELD(fence_pending), FIELD(grant), FIELD(owner), FIELD(cache_state), FIELD(lsu_state),
+    FIELD(raw_stall), FIELD(redirect), FIELD(target), FIELD(f_valid), FIELD(f_ready),
+    FIELD(f_pc), FIELD(d_valid), FIELD(d_ready), FIELD(d_pc), FIELD(x_valid), FIELD(x_ready),
+    FIELD(x_pc), FIELD(commit), FIELD(pc), FIELD(inst), FIELD(npc), FIELD(ebreak), FIELD(mmio),
+    FIELD(wen), FIELD(rd), FIELD(wdata), FIELD(ar), FIELD(araddr), FIELD(arlen), FIELD(arsize), FIELD(r), FIELD(rdata),
+    FIELD(aw), FIELD(awaddr), FIELD(awsize), FIELD(w), FIELD(data), FIELD(mask),
+    FIELD(bvalid), FIELD(bready), FIELD(b), FIELD(mstatus), FIELD(mtvec),
+    FIELD(mepc), FIELD(mcause), FIELD(mcycle), FIELD(mcycleh)
+};
+#undef FIELD
+
+#ifdef LOCKSTEP
+bool compare(uint64_t cycle, const Sample& sc, const Sample& rtl) {
+    auto fail = [&](std::string name, Word a, Word b) {
+        std::cerr << "Mismatch cycle=" << cycle << " field=" << name << std::hex
+                  << " SC=0x" << a << " RTL=0x" << b << " fetch=0x" << rtl.fetch_pc
+                  << " commit_pc=0x" << rtl.pc << std::dec << '\n';
+        return false;
+    };
+    for (auto f : fields)
+        if (sc.*f.ptr != rtl.*f.ptr) return fail(f.name, sc.*f.ptr, rtl.*f.ptr);
+    for (unsigned i = 0; i < 16; ++i)
+        if (sc.regs[i] != rtl.regs[i])
+            return fail("x" + std::to_string(i), sc.regs[i], rtl.regs[i]);
+    return true;
+}
+#endif
+
+std::vector<Word> read_image(const std::string& path) {
+    std::ifstream file(path, std::ios::binary | std::ios::ate);
+    auto size = file.tellg();
+    if (size <= 0 || size > ram_bytes) throw std::runtime_error("invalid image: " + path);
+    file.seekg(0);
+    std::vector<Word> image(ram_bytes / 4);
+    for (std::streamoff i = 0; i < size; ++i) {
+        int byte = file.get();
+        if (byte == EOF) throw std::runtime_error("short image read");
+        image[i / 4] |= Word(byte) << (8 * (i % 4));
+    }
+    return image;
+}
+
+unsigned number(const char* arg) {
+    unsigned value;
+    const char* end = arg + std::char_traits<char>::length(arg);
+    auto result = std::from_chars(arg, end, value);
+    if (result.ec != std::errc{} || result.ptr != end)
+        throw std::runtime_error("invalid unsigned integer");
+    return value;
+}
+
+void report(const Core& cpu, const char* verdict) {
+    const Stats& s = cpu.stats;
+#ifdef LOCKSTEP
+    std::cout << "LOCKSTEP ";
+#else
+    if (!cpu.uart.empty()) std::cout << cpu.uart << '\n';
+#endif
+    std::cout << verdict << " cycles=" << s.cycles << " retired=" << s.retired
+              << " IPC=" << std::fixed << std::setprecision(6) << double(s.retired) / s.cycles
+              << " loads=" << s.loads << " stores=" << s.stores << " branches=" << s.branches
+              << " taken=" << s.taken << " mispred=" << s.mispred << " jumps=" << s.jumps
+              << " redirects=" << s.redirects << " raw=" << s.raw << " decode_wait=" << s.decode_wait
+              << " hits=" << s.hits << " misses=" << s.misses << " dropped=" << s.dropped
+              << " a0=" << cpu.sample.regs[10] << '\n';
+}
+} // namespace
+
+int sc_main(int argc, char** argv) try {
+    using namespace rv;
+    using namespace sc_core;
+    Config cfg;
+#ifdef REF_YSYXSOC
+    cfg.cache = true;
+#endif
+    unsigned limit = 10000000;
+    std::string path, trace;
+    for (int i = 1; i < argc; ++i) {
+        std::string key = argv[i];
+        if (key == "--cache") cfg.cache = true;
+        else if (key == "--split-store") cfg.split_store = true;
+        else if (key == "--latency" && i + 1 < argc) cfg.latency = number(argv[++i]);
+        else if (key == "--lines" && i + 1 < argc) cfg.lines = number(argv[++i]);
+        else if (key == "--bp" && i + 1 < argc) cfg.predictors = number(argv[++i]);
+        else if (key == "--max" && i + 1 < argc) limit = number(argv[++i]);
+        else if (key == "--trace" && i + 1 < argc) trace = argv[++i];
+        else if (key[0] != '-' && path.empty()) path = key;
+        else throw std::runtime_error("unknown or incomplete argument: " + key);
+    }
+    if (path.empty() || !limit || !cfg.lines || !cfg.latency ||
+        (!cfg.cache && (cfg.split_store || cfg.latency != 1 || cfg.lines != 4)))
+        throw std::runtime_error("usage: IMAGE.bin [--cache --latency N --lines N --split-store] [--bp N] [--max N] [--trace FILE]");
+#ifdef LOCKSTEP
+    if (cfg.predictors != 32 || cfg.lines != 4)
+        throw std::runtime_error("lockstep requires 32 predictors and 4 cache lines");
+#ifdef REF_NPC
+    if (cfg.cache) throw std::runtime_error("use the cache reference binary");
+#endif
+#endif
+    auto image = read_image(path);
+    std::ofstream csv;
+    if (!trace.empty()) {
+        if (std::filesystem::exists(trace) && std::filesystem::equivalent(trace, path))
+            throw std::runtime_error("trace path aliases the input image");
+        csv.exceptions(std::ios::badbit | std::ios::failbit);
+        csv.open(trace);
+        csv << "cycle";
+        for (auto field : fields) csv << ',' << field.name;
+        csv << '\n';
+    }
+#ifdef LOCKSTEP
+    rtl_init(cfg, image);
+#endif
+    sc_clock clock("clock", 2, SC_NS);
+    sc_signal<bool> reset("reset", true);
+    Core cpu("core", cfg, image);
+    cpu.clk(clock);
+    cpu.reset(reset);
+    sc_start(int(reset_edges) * 2, SC_NS);
+    reset.write(false);
+    for (uint64_t cycle = 1; cycle <= limit; ++cycle) {
+        sc_start(2, SC_NS);
+        const Sample& p = cpu.sample;
+        if (csv.is_open()) {
+            csv << cycle;
+            for (auto field : fields) csv << ',' << p.*field.ptr;
+            csv << '\n';
+        }
+#ifdef LOCKSTEP
+        if (!compare(cycle, p, rtl_step())) {
+            rtl_finish();
+            return 3;
+        }
+#endif
+        if (p.ebreak) {
+#ifdef LOCKSTEP
+            rtl_finish();
+#endif
+            report(cpu, p.regs[10] ? "BAD_TRAP" : "PASS");
+            return p.regs[10] ? 1 : 0;
+        }
+    }
+#ifdef LOCKSTEP
+    rtl_finish();
+#endif
+    report(cpu, "TIMEOUT");
+    return 2;
+} catch (const std::exception& e) {
+    std::cerr << e.what() << '\n';
+    return 4;
+}
