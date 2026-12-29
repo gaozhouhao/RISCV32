@@ -12,7 +12,7 @@ struct Field { const char* name; Word Sample::*ptr; };
 #define FIELD(x) {#x, &Sample::x}
 constexpr Field fields[] = {
     FIELD(fetch_pc), FIELD(prediction), FIELD(if_state), FIELD(stale), FIELD(fence_state),
-    FIELD(fence_pending), FIELD(grant), FIELD(owner), FIELD(cache_state), FIELD(lsu_state),
+    FIELD(fence_pending), FIELD(grant), FIELD(owner), FIELD(cache_state), FIELD(lsu_state), FIELD(second_word),
     FIELD(raw_stall), FIELD(redirect), FIELD(target), FIELD(f_valid), FIELD(f_ready),
     FIELD(f_pc), FIELD(d_valid), FIELD(d_ready), FIELD(d_pc), FIELD(x_valid), FIELD(x_ready),
     FIELD(x_pc), FIELD(commit), FIELD(pc), FIELD(inst), FIELD(npc), FIELD(ebreak), FIELD(mmio),
@@ -33,23 +33,23 @@ bool compare(uint64_t cycle, const Sample& sc, const Sample& rtl) {
     };
     for (auto f : fields)
         if (sc.*f.ptr != rtl.*f.ptr) return fail(f.name, sc.*f.ptr, rtl.*f.ptr);
-    for (unsigned i = 0; i < 16; ++i)
+    for (unsigned i = 0; i < register_count; ++i)
         if (sc.regs[i] != rtl.regs[i])
             return fail("x" + std::to_string(i), sc.regs[i], rtl.regs[i]);
     return true;
 }
 #endif
 
-std::vector<Word> read_image(const std::string& path) {
+std::vector<Beat> read_image(const std::string& path) {
     std::ifstream file(path, std::ios::binary | std::ios::ate);
     auto size = file.tellg();
     if (size <= 0 || size > ram_bytes) throw std::runtime_error("invalid image: " + path);
     file.seekg(0);
-    std::vector<Word> image(ram_bytes / 4);
+    std::vector<Beat> image(ram_bytes / 4);
     for (std::streamoff i = 0; i < size; ++i) {
         int byte = file.get();
         if (byte == EOF) throw std::runtime_error("short image read");
-        image[i / 4] |= Word(byte) << (8 * (i % 4));
+        image[i / 4] |= Beat(byte) << (8 * (i % 4));
     }
     return image;
 }

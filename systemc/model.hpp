@@ -2,9 +2,19 @@
 #include <array>
 #include <cstdint>
 #include <vector>
+#include <type_traits>
 
 namespace rv {
+// XLEN is independent of the 32-bit instruction and AXI beat widths.
+using Beat = uint32_t;
+#ifdef NPC_RV64
+using Word = uint64_t;
+#else
 using Word = uint32_t;
+#endif
+using Signed = std::make_signed_t<Word>;
+constexpr bool rv64 = sizeof(Word) == 8;
+constexpr unsigned register_count = rv64 ? 32 : 16;
 constexpr Word base = 0x80000000;
 constexpr unsigned ram_bytes = 16 << 20;
 constexpr unsigned reset_edges = 31;
@@ -21,12 +31,12 @@ struct Config {
 // invalid transfers are zero. Architectural state is sampled after the edge.
 struct Sample {
     Word fetch_pc{}, prediction{}, if_state{}, stale{}, fence_state{}, fence_pending{};
-    Word grant{}, owner{}, cache_state{}, lsu_state{}, raw_stall{}, redirect{}, target{};
+    Word grant{}, owner{}, cache_state{}, lsu_state{}, second_word{}, raw_stall{}, redirect{}, target{};
     Word f_valid{}, f_ready{}, f_pc{}, d_valid{}, d_ready{}, d_pc{};
     Word x_valid{}, x_ready{}, x_pc{}, commit{}, pc{}, inst{}, npc{}, ebreak{}, mmio{};
     Word wen{}, rd{}, wdata{}, ar{}, araddr{}, arlen{}, arsize{}, r{}, rdata{};
     Word aw{}, awaddr{}, awsize{}, w{}, data{}, mask{}, bvalid{}, bready{}, b{};
-    std::array<Word, 16> regs{};
+    std::array<Word, register_count> regs{};
     Word mstatus{}, mtvec{}, mepc{}, mcause{}, mcycle{}, mcycleh{};
 };
 
@@ -37,21 +47,21 @@ struct Stats {
 
 // Little-endian flat image. Each simulator owns its own copy.
 struct Memory {
-    std::vector<Word> words;
-    explicit Memory(const std::vector<Word>& image) : words(image) {}
-    Word read(Word addr) const { return words.at((addr - base) >> 2); }
-    void write(Word addr, Word data, Word lanes) {
+    std::vector<Beat> words;
+    explicit Memory(const std::vector<Beat>& image) : words(image) {}
+    Beat read(Word addr) const { return words.at((addr - base) >> 2); }
+    void write(Word addr, Beat data, Beat lanes) {
         auto& dest = words.at((addr - base) >> 2);
         for (unsigned i = 0; i < 4; ++i) {
             if (!(lanes & (1u << i))) continue;
-            Word mask = 0xffu << (8 * i);
+            Beat mask = 0xffu << (8 * i);
             dest = (dest & ~mask) | (data & mask);
         }
     }
 };
 
 #ifdef LOCKSTEP
-void rtl_init(const Config&, const std::vector<Word>&);
+void rtl_init(const Config&, const std::vector<Beat>&);
 Sample rtl_step();
 void rtl_finish();
 #endif

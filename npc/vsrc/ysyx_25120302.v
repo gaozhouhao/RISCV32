@@ -90,7 +90,9 @@ assign io_master_awvalid = axi_soc.awvalid;
 assign io_master_awaddr  = axi_soc.awaddr;
 assign io_master_awid    = 4'b0;
 assign io_master_awlen   = 8'b0;
+`ifndef NPC_RV64
 assign io_master_awsize  = 3'b000;
+`endif
 assign io_master_awburst = 2'b0;
 
 assign axi_soc.wready   = io_master_wready;
@@ -153,7 +155,7 @@ wire            wbu_to_lsu_ready;
 // IFU Output
 wire            ifu_icache_flush;
 wire            ifu_fencei_flush_done;
-wire    [31:0]  ifu_pc;
+wire    `NPC_WORD  ifu_pc;
 wire            ifu_exception_valid;
 wire    [31:0]  ifu_exception_cause;
 
@@ -161,7 +163,7 @@ wire            idu_exception_valid;
 wire    [31:0]  idu_exception_cause;
 
 // IDU Output
-wire    [31:0]  idu_pc;
+wire    `NPC_WORD  idu_pc;
 wire    [31:0]  idu_inst;
 wire            idu_rf_we;
 wire            idu_csr_wen;
@@ -181,8 +183,8 @@ wire    [ 3:0]  idu_alu_op;
 wire    [ 1:0]  idu_alu_src2_sel;
 wire    [ 1:0]  idu_alu_src1_sel;
 wire    [ 4:0]  idu_rd;
-wire    [31:0]  idu_imm;
-wire    [31:0]  idu_shamt;
+wire    `NPC_WORD  idu_imm;
+wire    `NPC_WORD  idu_shamt;
 wire    [11:0]  idu_csr_addr;
 
 wire            idu_uses_rs1;
@@ -195,79 +197,84 @@ wire            exu_is_fencei;
 wire            exu_is_mret;
 wire    [2 :0]  exu_load_size;
 wire    [2 :0]  exu_store_size;
-wire    [31:0]  exu_wb_data;
-wire    [31:0]  exu_store_data;
-wire    [31:0]  exu_mem_addr;
+wire    `NPC_WORD  exu_wb_data;
+wire    `NPC_WORD  exu_store_data;
+wire    `NPC_WORD  exu_mem_addr;
 wire    [ 1:0]  exu_wb_sel;
 wire            exu_csr_wen;
 wire            exu_csr_op_sel;
 wire    [11:0]  exu_csr_addr;
-wire    [31:0]  exu_src1_data;
+wire    `NPC_WORD  exu_src1_data;
 wire            exu_rf_we;
 wire    [ 4:0]  exu_rd;
 wire    [ 4:0]  exu_rf_raddr1;
 wire    [ 4:0]  exu_rf_raddr2;
 wire            exu_redirect_fire;
-wire    [31:0]  exu_redirect_fire_pc;
-wire    [31:0]  exu_pc;
+wire    `NPC_WORD  exu_redirect_fire_pc;
+wire    `NPC_WORD  exu_pc;
 wire    [31:0]  exu_inst;
-wire    [31:0]  exu_npc;
+wire    `NPC_WORD  exu_npc;
 
 wire            exu_exception_valid;
 wire    [31:0]  exu_exception_cause;
 
 // Branch Predictor
-wire    [31:0]  ifu_bp_query_pc;
-wire    [31:0]  bp_ifu_pred_pc;
-wire    [31:0]  ifu_predicted_next_pc;
-wire    [31:0]  idu_predicted_next_pc;
+wire    `NPC_WORD  ifu_bp_query_pc;
+wire    `NPC_WORD  bp_ifu_pred_pc;
+wire    `NPC_WORD  ifu_predicted_next_pc;
+wire    `NPC_WORD  idu_predicted_next_pc;
 
 wire            exu_bp_update_en;
-wire    [31:0]  exu_bp_pc;
-wire    [31:0]  exu_bp_target;
+wire    `NPC_WORD  exu_bp_pc;
+wire    `NPC_WORD  exu_bp_target;
 wire            exu_bp_taken;
 
 //  LSU Output
 wire            lsu_rf_we;
-wire    [31:0]  lsu_wb_data;
+wire    `NPC_WORD  lsu_wb_data;
 wire    [ 1:0]  lsu_wb_sel;
 wire            lsu_csr_wen;
 wire            lsu_csr_op_sel;
 wire    [11:0]  lsu_csr_addr;
-wire    [31:0]  lsu_src1_data;
+wire    `NPC_WORD  lsu_src1_data;
 wire    [ 4:0]  lsu_rd;
 wire            lsu_is_mmio;
 wire            lsu_is_fencei;
 wire            lsu_is_mret;
 wire            lsu_pending_valid;
 
-wire    [31:0]  lsu_pc;
+wire    `NPC_WORD  lsu_pc;
 wire    [31:0]  lsu_inst;
-wire    [31:0]  lsu_npc;
+wire    `NPC_WORD  lsu_npc;
 
 wire            lsu_exception_valid;
 wire    [31:0]  lsu_exception_cause;
 
 //  WBU Output
-wire    [31:0]  wbu_src1_data;
-wire    [31:0]  wbu_src2_data;
+wire    `NPC_WORD  wbu_src1_data;
+wire    `NPC_WORD  wbu_src2_data;
 wire            wbu_redirect_fire;
-wire    [31:0]  wbu_redirect_fire_pc;
+wire    `NPC_WORD  wbu_redirect_fire_pc;
 wire            wbu_fencei_done;
 
 wire            idu_redirect_fire;
-wire    [31:0]  idu_redirect_pc;
+wire    `NPC_WORD  idu_redirect_pc;
 
 wire            wbu_commit_valid    /* verilator public_flat_rd */;
 wire            wbu_commit_fire     /* verilator public_flat_rd */;
-wire    [31:0]  wbu_commit_pc       /* verilator public_flat_rd */;
+wire    `NPC_WORD  wbu_commit_pc       /* verilator public_flat_rd */;
 wire    [31:0]  wbu_commit_inst     /* verilator public_flat_rd */;
-wire    [31:0]  wbu_commit_npc      /* verilator public_flat_rd */;
+wire    `NPC_WORD  wbu_commit_npc      /* verilator public_flat_rd */;
 wire            wbu_commit_ebreak   /* verilator public_flat_rd */;
 wire            wbu_commit_skip_ref /* verilator public_flat_rd */;
 wire            wbu_commit_wen      /* verilator public_flat_rd */;
 wire    [ 4:0]  wbu_commit_rd       /* verilator public_flat_rd */;
-wire    [31:0]  wbu_commit_wdata    /* verilator public_flat_rd */;
+wire    `NPC_WORD  wbu_commit_wdata    /* verilator public_flat_rd */;
+
+`ifdef NPC_RV64
+// Only the LSU issues writes. Its slot remains stable through both SD words.
+assign io_master_awsize = lsu_inst[13:12] == 3 ? 3'd2 : {1'b0, lsu_inst[13:12]};
+`endif
 
 branch_predictor bp (
     .clk                (clock),

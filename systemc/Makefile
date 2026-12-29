@@ -19,17 +19,18 @@ all: build/rv32sc
 deps:
 	bash install-systemc.sh
 
-build/rv32sc: $(SOURCES) $(HEADERS) Makefile
+build/rv64sc build/npc64/Vcpu build/cache64/Vcpu: XLEN_FLAGS = -DNPC_RV64
+build/rv32sc build/rv64sc: $(SOURCES) $(HEADERS) Makefile
 	mkdir -p build
-	$(CXX) -std=c++17 $(CXXFLAGS) -Wall -Wextra -Wpedantic $(SOURCES) $(SC_FLAGS) -o $@
+	$(CXX) -std=c++17 $(CXXFLAGS) $(XLEN_FLAGS) -Wall -Wextra -Wpedantic $(SOURCES) $(SC_FLAGS) -o $@
 
-build/npc/Vcpu: ARCH = NPC
-build/cache/Vcpu: ARCH = YSYXSOC
-build/npc/Vcpu build/cache/Vcpu: $(RTL) $(V)/params.vh $(SOURCES) rtl.cpp $(HEADERS) Makefile
+build/npc/Vcpu build/npc64/Vcpu: ARCH = NPC
+build/cache/Vcpu build/cache64/Vcpu: ARCH = YSYXSOC
+build/npc/Vcpu build/cache/Vcpu build/npc64/Vcpu build/cache64/Vcpu: $(RTL) $(V)/params.vh $(SOURCES) rtl.cpp $(HEADERS) Makefile
 	mkdir -p $(@D)
-	verilator $(VFLAGS) -DARCH_$(ARCH) --Mdir $(@D) $(RTL) \
+	verilator $(VFLAGS) $(XLEN_FLAGS) -DARCH_$(ARCH) --Mdir $(@D) $(RTL) \
 	  --exe $(abspath $(SOURCES) rtl.cpp) --build -j 2 \
-	  -CFLAGS "-std=c++17 -DLOCKSTEP -DREF_$(ARCH) $(filter -I%,$(SC_FLAGS))" \
+	  -CFLAGS "-std=c++17 $(XLEN_FLAGS) -DLOCKSTEP -DREF_$(ARCH) $(filter -I%,$(SC_FLAGS))" \
 	  -LDFLAGS "$(filter-out -I%,$(SC_FLAGS))"
 
 lockstep: build/npc/Vcpu build/cache/Vcpu
@@ -39,3 +40,10 @@ check: all lockstep
 .PHONY: regression
 regression: check
 	bash tests/regression.sh
+
+.PHONY: rv64 check64 regression64
+rv64: build/rv64sc build/npc64/Vcpu build/cache64/Vcpu
+check64: rv64
+	bash tests/check64.sh
+regression64: check64
+	bash tests/regression64.sh

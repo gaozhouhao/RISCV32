@@ -5,16 +5,16 @@ module branch_predictor (
     input                               clk,
     input                               reset,
 
-    input  [31:0]                       ifu_pc_i,
-    output [31:0]                       ifu_pred_pc_o,
+    input  `NPC_WORD                    ifu_pc_i,
+    output `NPC_WORD                    ifu_pred_pc_o,
 
     input                               exu_update_en_i,
-    input  [31:0]                       exu_pc_i,
-    input  [31:0]                       exu_target_i,
+    input  `NPC_WORD                    exu_pc_i,
+    input  `NPC_WORD                    exu_target_i,
     input                               exu_taken_i
 );
 
-    parameter ADDR_WIDTH = 32;
+    parameter ADDR_WIDTH = `NPC_XLEN;
 
     localparam int OFFSET_WIDTH = 2;
     localparam int INDEX_WIDTH  = 5;
@@ -50,7 +50,7 @@ module branch_predictor (
 
     assign ifu_pred_pc_o = (ifu_hit && counter_array[ifu_index][1])
                          ? target_array[ifu_index]
-                         : ifu_pc_i + 32'd4;
+                         : ifu_pc_i + 4;
 
 
     always @(posedge clk) begin

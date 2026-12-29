@@ -1,4 +1,5 @@
 !*.cpp
+!tests/*.c
 !*.hpp
 !*.md
 !*.sh

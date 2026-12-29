@@ -13,15 +13,16 @@ public:
 #if SC_VERSION_MAJOR < 3
     SC_HAS_PROCESS(Core);
 #endif
-    Core(sc_core::sc_module_name name, Config cfg, const std::vector<Word>& image);
+    Core(sc_core::sc_module_name name, Config cfg, const std::vector<Beat>& image);
 
 private:
     enum class Op { Alu, Imm, Lui, Auipc, Jal, Jalr, Branch, Load, Store,
                     Csr, Mret, FenceI, Trap, Nop };
     struct Slot {
-        bool valid{}, write{}, csr_write{}, use1{}, use2{};
+        bool valid{}, write{}, csr_write{}, use1{}, use2{}, word_op{};
         Op op = Op::Nop;
-        Word pc{}, inst{}, pred{}, imm{}, cause{};
+        Beat inst{};
+        Word pc{}, pred{}, imm{}, cause{};
         Word result{}, next{}, addr{}, a{}, b{};
         unsigned rd() const { return (inst >> 7) & 31; }
         unsigned f3() const { return (inst >> 12) & 7; }
@@ -45,23 +46,24 @@ private:
         Lsu lsu = Free;
         Client grant = None, owner = None;
         unsigned remaining{}, beat{};
-        bool aw_sent{}, w_sent{}, bvalid{};
-        Word store_data{}, store_mask{};
-        Word bus_addr{}, read_data{};
+        bool aw_sent{}, w_sent{}, bvalid{}, second_word{};
+        Beat store_data{}, store_mask{};
+        Word bus_addr{};
+        Beat read_data{};
         Cache cache = Lookup;
-        Word cache_data{};
+        Beat cache_data{};
     } s;
     struct Entry { bool valid{}; Word pc{}, target{}, count{}; };
-    struct Line { bool valid{}; Word number{}; std::array<Word, 4> data{}; };
+    struct Line { bool valid{}; Word number{}; std::array<Beat, 4> data{}; };
     Config cfg;
     Memory ram;
     std::vector<Entry> bp;
     std::vector<Line> lines;
-    std::array<Word, 16> regs{};
+    std::array<Word, register_count> regs{};
     Word status = 0x1800, tvec{}, epc{}, cause{};
     uint64_t counter{};
 
-    static Slot decode(Word pc, Word inst, Word pred);
+    static Slot decode(Word pc, Beat inst, Word pred);
     static Slot execute(Slot d, Word a, Word b, bool& taken);
     Word predict(Word pc) const;
     void train(const Slot& x, bool taken);

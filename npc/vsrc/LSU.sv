@@ -3,9 +3,9 @@ module LSU(
     input                               clk,
     input                               reset,
     AXI_IF.master                       axi,
-    input               [31:0]          in_pc,
+    input               `NPC_WORD       in_pc,
     input               [31:0]          in_inst,
-    input               [31:0]          in_npc,
+    input               `NPC_WORD       in_npc,
 
     input                               in_is_mret,
     input                               in_exception_valid,
@@ -16,7 +16,7 @@ module LSU(
     input                               in_csr_wen,
     input                               in_csr_op_sel,
     input               [11:0]          in_csr_addr,
-    input               [31:0]          in_src1_data,
+    input               `NPC_WORD       in_src1_data,
     input       reg                     in_is_load,
     input       reg                     in_is_store,
     input                               in_is_fencei,
@@ -27,13 +27,13 @@ module LSU(
 
     input       reg     [ 2:0]          in_load_size,
     input       reg     [ 2:0]          in_store_size,
-    input               [31:0]          in_mem_addr,
-    input       wire    [31:0]          in_store_data,
-    input       wire    [31:0]          in_wb_data,
+    input               `NPC_WORD       in_mem_addr,
+    input       wire    `NPC_WORD       in_store_data,
+    input       wire    `NPC_WORD       in_wb_data,
 
-    output      reg     [31:0]          out_pc,
+    output      reg     `NPC_WORD       out_pc,
     output      reg     [31:0]          out_inst,
-    output      reg     [31:0]          out_npc,
+    output      reg     `NPC_WORD       out_npc,
 
     output      reg                     out_is_mret,
     output      reg                     out_exception_valid,
@@ -42,11 +42,11 @@ module LSU(
     output      reg                     out_csr_wen,
     output      reg                     out_csr_op_sel,
     output      reg     [11:0]          out_csr_addr,
-    output      reg     [31:0]          out_src1_data,
+    output      reg     `NPC_WORD       out_src1_data,
     output      reg                     out_is_fencei,
     output      reg                     out_is_mmio,
     output              [ 4:0]          out_rd,
-    output      reg     [31:0]          out_wb_data,
+    output      reg     `NPC_WORD       out_wb_data,
     output      reg                     out_rf_we,
     output                              out_pending_valid,
     output                              out_valid,
@@ -96,6 +96,32 @@ module LSU(
     } lsu_state_t;
     lsu_state_t lsu_state;
 
+    reg [2:0] load_size;
+
+    // Keep the original 32-bit bus. LD/SD stay in this LSU slot across
+    // both transactions. An access fault ends the transfer early.
+`ifdef NPC_RV64
+    logic second_word;
+    logic [31:0] store_upper;
+    wire more_read = (load_size == 3'b011) && !second_word && !read_access_fault;
+    wire more_write = (out_inst[14:12] == 3'b011) && !second_word;
+    always @(posedge clk) begin
+        if (reset || in_fire) second_word <= 0;
+        else if (r_fire) second_word <= more_read;
+        else if (b_fire) second_word <= more_write;
+        if (in_fire) store_upper <= in_store_data[63:32];
+    end
+    // AW and W may be accepted on different edges.
+    wire write_accepted = (!axi.awvalid || aw_fire) && (!axi.wvalid || w_fire);
+    assign axi.arlen = 0;
+    assign axi.arburst = 0;
+    assign axi.arsize = load_size[1:0] == 3 ? 3'd2 : {1'b0, load_size[1:0]};
+`else
+    wire more_read = 1'b0;
+    wire more_write = 1'b0;
+    wire write_accepted = aw_fire && w_fire;
+`endif
+
     assign out_pending_valid = (lsu_state != LSU_IDLE) && !out_valid;
 
 `ifdef VERILATOR
@@ -127,8 +153,7 @@ always @(posedge clk) begin
         //     out_pc, out_inst, out_valid, in_ready, $time
         // );
 
-        if ((out_pc == 32'h00000000) ||
-            (out_inst == 32'h00000000)) begin
+        if (!out_exception_valid && ((out_pc == '0) || (out_inst == '0))) begin
             $error(
                 "[PIPE ERROR] stage=LSU->WBU pc=%08x inst=%08x valid=%b ready=%b time=%0t",
                 out_pc, out_inst, out_valid, in_ready, $time
@@ -158,13 +183,13 @@ end
                     if (ar_fire)    lsu_state <= LSU_WAIT_R;
                 end
                 LSU_WAIT_R: begin
-                    if (r_fire) lsu_state <= LSU_DONE;
+                    if (r_fire) lsu_state <= more_read ? LSU_READ_ADDR : LSU_DONE;
                 end
                 LSU_WRITE_REQ: begin
-                    if (aw_fire && w_fire)  lsu_state <= LSU_WAIT_B;
+                    if (write_accepted) lsu_state <= LSU_WAIT_B;
                 end
                 LSU_WAIT_B: begin
-                    if (b_fire) lsu_state <= LSU_DONE;
+                    if (b_fire) lsu_state <= more_write ? LSU_WRITE_REQ : LSU_DONE;
                 end
                 LSU_DONE: begin
                     if (out_valid && in_ready)  lsu_state <= LSU_IDLE;
@@ -176,11 +201,10 @@ end
 
     reg [31:0]  mem_addr;
 
-    reg [ 2:0]  load_size;
     always @(posedge clk) begin
         if (in_fire)begin
             load_size <= in_load_size;
-            mem_addr <= in_mem_addr;
+            mem_addr <= in_mem_addr[31:0];
 
             out_rd <= in_rd;
             out_rf_we <= in_rf_we;
@@ -200,7 +224,7 @@ end
 
             out_is_mmio <=
                 (in_is_load || in_is_store) &&
-                is_mmio_addr(in_mem_addr);
+                is_mmio_addr(in_mem_addr[31:0]);
         end
         else if (read_access_fault) begin
             out_exception_valid <= 1'b1;
@@ -214,7 +238,7 @@ end
         if (reset) begin
             out_valid <= 1'b0;
         end
-        else if (r_fire || b_fire) begin
+        else if ((r_fire && !more_read) || (b_fire && !more_write)) begin
             out_valid <= 1'b1;
         end
         else if (in_fire && !in_is_load && !in_is_store) begin
@@ -234,8 +258,12 @@ end
         end
         else begin
             if (lsu_state == LSU_IDLE && in_valid && out_ready && in_is_load) begin
-                axi.araddr  <= in_mem_addr;
+                axi.araddr  <= in_mem_addr[31:0];
                 axi.arvalid <= 1'b1;
+            end
+            else if (r_fire && more_read) begin
+                axi.araddr <= mem_addr + 4;
+                axi.arvalid <= 1;
             end
             else if (ar_fire) begin
                 axi.arvalid <= 1'b0;
@@ -259,22 +287,26 @@ end
             `endif
             
             if (read_access_fault) begin
-                out_wb_data <= 32'b0;
+                out_wb_data <= '0;
             end
             else begin
                 case (load_size)
-                    3'b000: out_wb_data <= {{24{word[7]}}, word[7:0]}; //lb
-                    3'b001: out_wb_data <= {{16{word[15]}}, word[15:0]};//lh
-                    3'b010: out_wb_data <= word; //lw
-                    3'b100: out_wb_data <= word & 32'hff;//lbu
-                    3'b101: out_wb_data <= word & 32'hffff; //lhu
-                    default:out_wb_data <= 32'b0;
+                    3'b000: out_wb_data <= `NPC_XLEN'($signed(word[7:0]));
+                    3'b001: out_wb_data <= `NPC_XLEN'($signed(word[15:0]));
+                    3'b010: out_wb_data <= `NPC_XLEN'($signed(word));
+`ifdef NPC_RV64
+                    3'b011: out_wb_data <= second_word ? {word, out_wb_data[31:0]} : {32'b0, word};
+                    3'b110: out_wb_data <= {32'b0, word}; // LWU
+`endif
+                    3'b100: out_wb_data <= `NPC_XLEN'(word[7:0]);
+                    3'b101: out_wb_data <= `NPC_XLEN'(word[15:0]);
+                    default:out_wb_data <= '0;
                 endcase
             end
         end
         if (in_fire && !in_is_load && !in_is_store) begin
             out_wb_data <= in_wb_data;
-    end
+        end
     end
 
     ///////////////////////////////////////
@@ -286,8 +318,12 @@ end
         end
         else begin
             if (lsu_state == LSU_IDLE && in_valid && out_ready && in_is_store) begin
-                axi.awaddr  <= in_mem_addr;
+                axi.awaddr  <= in_mem_addr[31:0];
                 axi.awvalid <= 1'b1;
+            end
+            else if (b_fire && more_write) begin
+                axi.awaddr <= mem_addr + 4;
+                axi.awvalid <= 1;
             end
             else if (aw_fire) begin
                 axi.awvalid <= 1'b0;
@@ -314,16 +350,26 @@ end
                         axi.wdata <= {16'b0, in_store_data[15:0]} << (in_mem_addr[1:0] * 8);
                         axi.wstrb <= 4'b0011 << in_mem_addr[1:0];
                     end
+`ifdef NPC_RV64
+                    3'b011,
+`endif
                     3'b010: begin
-                        axi.wdata <= in_store_data;
+                        axi.wdata <= in_store_data[31:0];
                         axi.wstrb <= 4'b1111;//sw
                     end
                     default: begin
                         axi.wstrb <= 4'b0;
-                        axi.wdata <= in_store_data;
+                        axi.wdata <= in_store_data[31:0];
                     end
                 endcase
             end
+`ifdef NPC_RV64
+            else if (b_fire && more_write) begin
+                axi.wdata <= store_upper;
+                axi.wstrb <= 4'b1111;
+                axi.wvalid <= 1;
+            end
+`endif
             else if (w_fire) begin
                 axi.wvalid <= 1'b0;
                 `ifdef CONFIG_MTRACE

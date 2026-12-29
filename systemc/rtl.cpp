@@ -1,4 +1,4 @@
-// Verilator is only linked into the two test runners.
+// Only the lockstep test runners link against Verilator.
 #include "model.hpp"
 #include "Vcpu.h"
 #include "Vcpu__Dpi.h"
@@ -66,7 +66,7 @@ extern "C" void pmem_write(unsigned addr, unsigned data, char mask) {
 }
 
 namespace rv {
-void rtl_init(const Config& cfg, const std::vector<Word>& image) {
+void rtl_init(const Config& cfg, const std::vector<Beat>& image) {
     mem = std::make_unique<Memory>(image);
     Verilated::threadContextp()->threads(1);
     dut = std::make_unique<Vcpu>();
@@ -109,6 +109,9 @@ Sample rtl_step() {
     bus.sample(t);
 #endif
     p.lsu_state = SIG(lsu__DOT__lsu_state);
+#ifdef NPC_RV64
+    p.second_word = SIG(lsu__DOT__second_word);
+#endif
     p.raw_stall = SIG(exu__DOT__raw_stall);
     p.redirect = SIG(idu_redirect_fire);
     if (p.redirect) p.target = SIG(idu_redirect_pc);
@@ -157,13 +160,16 @@ Sample rtl_step() {
     p.b = p.bvalid && p.bready;
     t.clock = 1;
     t.eval();
-    for (unsigned i = 0; i < 16; ++i) p.regs[i] = SIG(wbu__DOT__rf)[i];
+    for (unsigned i = 0; i < register_count; ++i) p.regs[i] = SIG(wbu__DOT__rf)[i];
     p.mstatus = SIG(wbu__DOT__csr__DOT__mstatus);
     p.mtvec = SIG(wbu__DOT__csr__DOT__mtvec);
     p.mepc = SIG(wbu__DOT__csr__DOT__mepc);
     p.mcause = SIG(wbu__DOT__csr__DOT__mcause);
     p.mcycle = SIG(wbu__DOT__csr__DOT__mcycle);
     p.mcycleh = SIG(wbu__DOT__csr__DOT__mcycleh);
+#ifdef NPC_RV64
+    p.mcycle |= p.mcycleh << 32;
+#endif
 #undef SIG
     return p;
 }

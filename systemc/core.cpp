@@ -5,7 +5,7 @@
 namespace rv {
 namespace {
 Word sext(Word v, unsigned bits) {
-    const Word sign = 1u << (bits - 1);
+    const Word sign = Word(1) << (bits - 1);
     return ((v & (2 * sign - 1)) ^ sign) - sign;
 }
 Word load(Word v, Word addr, unsigned f3) {
@@ -13,7 +13,8 @@ Word load(Word v, Word addr, unsigned f3) {
     switch (f3) {
     case 0: return sext(v, 8);
     case 1: return sext(v, 16);
-    case 2: return v;
+    case 2: return sext(v, 32);
+    case 6: return rv64 ? v : 0;
     case 4: return v & 0xff;
     case 5: return v & 0xffff;
     default: return 0;
@@ -23,26 +24,56 @@ bool serial(Word addr) { return (addr >> 12) == 0x10000; }
 bool sram(Word addr) { return addr - base < ram_bytes; }
 } // namespace
 
-Core::Core(sc_core::sc_module_name name, Config config, const std::vector<Word>& image)
+Core::Core(sc_core::sc_module_name name, Config config, const std::vector<Beat>& image)
     : sc_module(name), cfg(config), ram(image), bp(cfg.predictors), lines(cfg.lines) {
     SC_METHOD(tick);
     sensitive << clk.pos();
     dont_initialize();
 }
 
-Core::Slot Core::decode(Word pc, Word i, Word pred) {
+Core::Slot Core::decode(Word pc, Beat i, Word pred) {
     Slot u;
     u.valid = true;
     u.inst = i;
     u.pc = pc;
     u.pred = pred;
     const Word imm = sext(i >> 20, 12);
-    const Word upper = i & 0xfffff000;
-    if (pc & 3) {
-        u.op = Op::Trap; // IFU instruction address misaligned
+    const Word upper = sext(i & 0xfffff000, 32);
+    if ((pc & 3) || pc > UINT32_MAX) {
+        u.op = Op::Trap;
+        u.cause = (pc & 3) ? 0 : 1;
         return u;
     }
-    switch (i & 127) {
+    const unsigned opcode = i & 127;
+    const unsigned funct7 = i >> 25;
+    if (rv64 && ((opcode == 0x03 && u.f3() == 7) ||
+                 (opcode == 0x23 && u.f3() >= 4) ||
+                 (opcode == 0x33 && funct7 != 0 &&
+                  !(funct7 == 32 && (u.f3() == 0 || u.f3() == 5))) ||
+                 (opcode == 0x13 && (funct7 >> 1) != 0 &&
+                  (u.f3() == 1 || (u.f3() == 5 && (funct7 >> 1) != 16))))) {
+        u.op = Op::Trap;
+        u.cause = 2;
+        return u;
+    }
+    switch (opcode) {
+    case 0x1b: case 0x3b: {
+        const bool reg = (i & 32) != 0;
+        const unsigned hi = i >> 25;
+        const bool legal = (u.f3() == 0 && (!reg || hi == 0 || hi == 32)) ||
+                           (u.f3() == 1 && hi == 0) ||
+                           (u.f3() == 5 && (hi == 0 || hi == 32));
+        if (!rv64 || !legal) {
+            u.op = Op::Trap;
+            u.cause = 2;
+            break;
+        }
+        u.op = reg ? Op::Alu : Op::Imm;
+        u.word_op = u.write = u.use1 = true;
+        u.use2 = reg;
+        u.imm = imm;
+        break;
+    }
     case 0x33: u.op = Op::Alu; u.write = u.use1 = u.use2 = true; break;
     case 0x13: u.op = Op::Imm; u.write = u.use1 = true; u.imm = imm; break;
     case 0x37: u.op = Op::Lui; u.write = true; u.imm = upper; break;
@@ -92,36 +123,50 @@ Core::Slot Core::execute(Slot u, Word a, Word b, bool& taken) {
     u.b = b;
     u.next = u.pc + 4;
     u.addr = a + u.imm;
+    if (rv64 && u.memory()) {
+        const Word bytes = Word(1) << (u.f3() & 3);
+        const bool unaligned = u.addr & (bytes - 1);
+        if (unaligned || u.addr > UINT32_MAX) {
+            u.cause = (u.op == Op::Store ? 6 : 4) + !unaligned;
+            u.op = Op::Trap;
+            u.write = false;
+            return u;
+        }
+    }
     const Word rhs = u.op == Op::Imm ? u.imm : b;
-    const unsigned shift = rhs & 31;
-    const unsigned hi = u.inst >> 25;
+    const bool wide_shift = rv64 && !u.word_op;
+    const unsigned shift = rhs & (wide_shift ? 63 : 31);
+    // In RV64 immediate shifts bit 25 is shamt[5], not part of funct6.
+    const unsigned hi = (u.inst >> 25) & (wide_shift && u.op == Op::Imm ? 0x7e : 0x7f);
     switch (u.op) {
     case Op::Alu: case Op::Imm:
         switch (u.f3()) {
         case 0: u.result = u.op == Op::Alu && hi == 32 ? a - b : a + rhs; break;
         case 1: u.result = a << shift; break;
-        case 2: u.result = int32_t(a) < int32_t(rhs); break;
+        case 2: u.result = Signed(a) < Signed(rhs); break;
         case 3: u.result = a < rhs; break;
         case 4: u.result = a ^ rhs; break;
         case 5:
-            if (hi == 32) u.result = Word(int32_t(a) >> shift);
-            else if (!hi) u.result = a >> shift;
+            if (hi == 32)
+                u.result = u.word_op ? Word(int32_t(a) >> shift) : Word(Signed(a) >> shift);
+            else if (!hi) u.result = u.word_op ? uint32_t(a) >> shift : a >> shift;
             else u.result = a + (u.op == Op::Imm ? shift : b);
             break;
         case 6: u.result = a | rhs; break;
         case 7: u.result = a & rhs; break;
         }
+        if (u.word_op) u.result = sext(u.result, 32);
         break;
     case Op::Lui: u.result = u.imm; break;
     case Op::Auipc: u.result = u.pc + u.imm; break;
     case Op::Jal: u.result = u.next; u.next = u.pc + u.imm; break;
-    case Op::Jalr: u.result = u.next; u.next = u.addr & ~1u; break;
+    case Op::Jalr: u.result = u.next; u.next = u.addr & ~Word(1); break;
     case Op::Branch:
         switch (u.f3()) {
         case 0: taken = a == b; break;
         case 1: taken = a != b; break;
-        case 4: taken = int32_t(a) < int32_t(b); break;
-        case 5: taken = int32_t(a) >= int32_t(b); break;
+        case 4: taken = Signed(a) < Signed(b); break;
+        case 5: taken = Signed(a) >= Signed(b); break;
         case 6: taken = a < b; break;
         case 7: taken = a >= b; break;
         }
@@ -154,7 +199,7 @@ void Core::train(const Slot& x, bool taken) {
 Word Core::csr_read(Word addr) const {
     switch (addr) {
     case 0xb00: return Word(counter);
-    case 0xb80: return Word(counter >> 32);
+    case 0xb80: return rv64 ? 0 : Word(counter >> 32);
     case 0xf11: return 0x79737978;
     case 0xf12: return 0x017f4e2e;
     case 0x300: return status;
@@ -175,9 +220,9 @@ void Core::commit() {
     if (w.op == Op::Trap) {
         epc = w.pc;
         cause = w.cause;
-        status = (status & ~0x88u) | 0x1800 | ((status & 8) << 4);
+        status = (status & ~Word(0x88)) | 0x1800 | ((status & 8) << 4);
     } else if (w.op == Op::Mret) {
-        status = (status & ~8u) | 0x1880 | ((status >> 4) & 8);
+        status = (status & ~Word(8)) | 0x1880 | ((status >> 4) & 8);
     } else if (w.csr_write) {
         const Word addr = w.inst >> 20;
         const Word value = w.f3() == 1 ? w.a : (csr_read(addr) | w.a);
@@ -186,7 +231,7 @@ void Core::commit() {
         case 0x305: tvec = value; break;
         case 0x341: epc = value; break;
         case 0x342: cause = value; break;
-        // CSR.sv increments mcycle unconditionally, overriding writes.
+        case 0xb00: if (rv64) counter = value; break;
         }
     }
 }
@@ -198,7 +243,8 @@ void Core::advance_bus(State& n, bool ready) {
     const bool if_req = cfg.cache ? refill : s.fetch == Send;
     const bool data_req = s.lsu == LoadAddr;
     const bool instr = s.grant == Instr;
-    const Word araddr = instr ? (cfg.cache ? s.request & ~15u : s.request) : s.w.addr;
+    const Word araddr = instr ? (cfg.cache ? s.request & ~Word(15) : s.request) :
+                         s.w.addr + (s.second_word ? 4 : 0);
     const Word timer = cfg.cache ? 0x02000000 : 0xa0000000;
     const bool clint = araddr - timer < 0x300;
     const bool ar = s.grant != None && (instr ? if_req : data_req);
@@ -212,7 +258,7 @@ void Core::advance_bus(State& n, bool ready) {
         if (!sram(araddr) && !clint) throw std::runtime_error("unsupported read address");
         sample.ar = 1;
         sample.araddr = araddr;
-        // LSU leaves ARSIZE undriven, top ties AWSIZE to zero.
+        if (rv64) sample.arsize = instr ? 2 : std::min(2u, s.w.f3() & 3);
         if (instr && cfg.cache) {
             sample.arlen = 3;
             sample.arsize = 2;
@@ -225,7 +271,7 @@ void Core::advance_bus(State& n, bool ready) {
         if (clint) {
             if (araddr != timer + 0x48 && araddr != timer + 0x4c)
                 throw std::runtime_error("unsupported CLINT read");
-            n.read_data = araddr == timer + 0x48 ? Word(stats.cycles) : Word(stats.cycles >> 32);
+            n.read_data = araddr == timer + 0x48 ? Beat(stats.cycles) : Beat(stats.cycles >> 32);
         } else if (!cfg.cache) {
             n.read_data = ram.read(araddr);
         }
@@ -242,9 +288,14 @@ void Core::advance_bus(State& n, bool ready) {
             n.remaining = 0;
         } else ++n.beat;
         if (s.owner == Data) {
-            n.w.result = load(sample.rdata, s.w.addr, s.w.f3());
-            n.w.valid = true;
-            n.lsu = Complete;
+            const bool ld = rv64 && s.w.f3() == 3;
+            n.second_word = ld && !s.second_word;
+            if (ld) {
+                n.w.result = s.second_word ? (uint64_t(sample.rdata) << 32) | s.w.result
+                                           : sample.rdata;
+            } else n.w.result = load(sample.rdata, s.w.addr, s.w.f3());
+            n.w.valid = !n.second_word;
+            n.lsu = n.second_word ? LoadAddr : Complete;
         } else if (cfg.cache) {
             auto& line = lines[(s.request >> 4) % lines.size()];
             line.data.at(s.beat) = sample.rdata;
@@ -259,47 +310,55 @@ void Core::advance_bus(State& n, bool ready) {
 }
 
 void Core::advance_store(State& n) {
-    // AW and W have independent valid registers. LSU.sv changes state
-    // only on simultaneous transfers, even if both have already completed.
+    // Keep address and data stable independently until each handshake.
+    const Word addr = s.w.addr + (s.second_word ? 4 : 0);
     sample.bready = s.lsu == StoreResp;
     sample.bvalid = s.bvalid;
     sample.b = sample.bready && sample.bvalid;
     if (s.lsu == StoreReq && !s.aw_sent) {
-        if (!sram(s.w.addr) && !serial(s.w.addr))
+        if (!sram(addr) && !serial(addr))
             throw std::runtime_error("unsupported write address");
         sample.aw = 1;
-        sample.awaddr = s.w.addr;
+        sample.awaddr = addr;
+        if (rv64) sample.awsize = std::min(2u, s.w.f3());
         n.aw_sent = true;
     }
     if (s.lsu == StoreReq && !s.w_sent && (!cfg.split_store || s.aw_sent)) {
         sample.w = 1;
         n.w_sent = true;
-        const unsigned lane = s.w.addr & 3;
+        const unsigned lane = addr & 3;
         switch (s.w.f3()) {
         case 0:
             sample.data = (s.w.b & 255) * 0x01010101;
             sample.mask = 1u << lane;
             break;
         case 1:
-            sample.data = (s.w.b & 65535) << (8 * lane);
+            sample.data = Beat(s.w.b & 65535) << (8 * lane);
             sample.mask = (3u << lane) & 15;
             break;
-        case 2: sample.data = s.w.b; sample.mask = 15; break;
+        case 2: sample.data = Beat(s.w.b); sample.mask = 15; break;
+        case 3:
+            if (!rv64) throw std::runtime_error("SD in RV32 image");
+            sample.data = Beat(uint64_t(s.w.b) >> (s.second_word ? 32 : 0));
+            sample.mask = 15;
+            break;
         default: throw std::runtime_error("unsupported store width");
         }
         n.store_data = sample.data;
         n.store_mask = sample.mask;
     }
-    if (sample.aw && sample.w) n.lsu = StoreResp;
+    if (s.lsu == StoreReq && (rv64 ? n.aw_sent && n.w_sent : sample.aw && sample.w))
+        n.lsu = StoreResp;
     if (s.aw_sent && s.w_sent && !s.bvalid) {
-        if (!serial(s.w.addr)) ram.write(s.w.addr, s.store_data, s.store_mask);
+        if (!serial(addr)) ram.write(addr, s.store_data, s.store_mask);
         n.bvalid = true;
     }
     if (sample.b) {
-        if (serial(s.w.addr)) uart += char(s.store_data);
+        if (serial(addr)) uart += char(s.store_data);
         n.bvalid = n.aw_sent = n.w_sent = false;
-        n.w.valid = true;
-        n.lsu = Complete;
+        n.second_word = rv64 && s.w.f3() == 3 && !s.second_word;
+        n.w.valid = !n.second_word;
+        n.lsu = n.second_word ? StoreReq : Complete;
     }
 }
 
@@ -322,18 +381,20 @@ void Core::advance_fetch(State& n, bool ready) {
     const bool fence = s.w.valid && s.w.op == Op::FenceI;
     n.flush_done = false;
     if (s.fence == Open && fence) n.fence = Drain;
-    else if (s.fence == Drain && s.fetch == Idle && arready) n.fence = Flush;
+    else if (s.fence == Drain && s.fetch == Idle && (arready || (rv64 && !cfg.cache)))
+        n.fence = Flush;
     else if (s.fence == Flush) {
         for (auto& line : lines) line.valid = false;
         n.fence = Open;
         n.flush_done = true;
     }
 
+    const bool fetch_fault = (s.fetch_pc & 3) || s.fetch_pc > UINT32_MAX;
     switch (s.fetch) {
     case Idle:
         n.stale = false;
         if (!s.f.valid && s.fence == Open && !fence && !sample.redirect &&
-            !(s.fetch_pc & 3) && !s.exception_pending) {
+            !fetch_fault && !s.exception_pending) {
             n.fetch = Send;
             n.request = s.fetch_pc;
             n.predicted = sample.prediction;
@@ -357,7 +418,7 @@ void Core::advance_fetch(State& n, bool ready) {
         else if (s.f.valid) n.fetch_pc = s.f.pc;
     } else if (s.f.valid) {
         if (sample.f_ready) n.f.valid = false;
-    } else if ((s.fetch_pc & 3) && !s.exception_pending) {
+    } else if (fetch_fault && !s.exception_pending) {
         n.f = decode(s.fetch_pc, 0, 0);
         n.exception_pending = true;
     } else if (if_data && ready && !s.stale && s.fence == Open) {
@@ -377,7 +438,8 @@ void Core::tick() {
         tvec = epc = cause = 0;
         stats = {};
         uart.clear();
-        ++counter; // Even reset edges increment mcycle in this RTL.
+        if (rv64) counter = 0;
+        else ++counter; // The RV32 RTL counts even on reset edges.
         return;
     }
     State n = s;
@@ -393,13 +455,14 @@ void Core::tick() {
     p.owner = s.owner;
     p.cache_state = s.cache;
     p.lsu_state = s.lsu;
+    p.second_word = s.second_word;
     const auto& w = s.w;
     const bool trap = w.valid && w.control();
     if (w.valid) {
         p.commit = 1;
         p.pc = w.pc;
         p.inst = w.inst;
-        p.npc = w.op == Op::Trap ? tvec & ~3u : w.op == Op::Mret ? epc : w.next;
+        p.npc = w.op == Op::Trap ? tvec & ~Word(3) : w.op == Op::Mret ? epc : w.next;
         p.ebreak = w.op == Op::Trap && w.cause == 3;
         p.mmio = w.memory() && !sram(w.addr);
         p.wen = w.write && w.rd() && w.op != Op::Trap;
@@ -472,8 +535,8 @@ void Core::tick() {
     advance_fetch(n, response_ready);
     if (branch) train(result, taken);
     commit();
+    if (!(rv64 && w.valid && w.csr_write && (w.inst >> 20) == 0xb00)) ++counter;
     s = n;
-    ++counter;
     ++stats.cycles;
     stats.branches += branch;
     stats.taken += branch && taken;

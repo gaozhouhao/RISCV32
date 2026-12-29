@@ -3,8 +3,8 @@ module EXU (
     input                       clk,
     input                       reset,
     input                       in_flush,
-    input           [31:0]      in_pc,
-    input           [31:0]      in_predicted_next_pc,
+    input           `NPC_WORD   in_pc,
+    input           `NPC_WORD   in_predicted_next_pc,
     input           [31:0]      in_inst,
     input   wire    [ 1:0]      in_wb_sel,
     input   wire    [ 1:0]      in_alu_src1_sel,
@@ -26,8 +26,8 @@ module EXU (
     input                       in_csr_wen,
     input                       in_csr_op_sel,
     input           [11:0]      in_csr_addr,
-    input   wire    [31:0]      in_src1_data,
-    input   wire    [31:0]      in_src2_data,
+    input   wire    `NPC_WORD   in_src1_data,
+    input   wire    `NPC_WORD   in_src2_data,
     input                       in_uses_rs1,
     input                       in_uses_rs2,
     input   wire    [4:0]       in_rd,
@@ -38,9 +38,9 @@ module EXU (
     input   wire                in_wbu_valid,
     input   wire                in_wbu_rf_we,
     input   wire    [ 4:0]      in_wbu_rd,
-    input   wire    [31:0]      in_wbu_wdata,
-    input   wire    [31:0]      in_imm,
-    input           [31:0]      in_shamt,
+    input   wire    `NPC_WORD   in_wbu_wdata,
+    input   wire    `NPC_WORD   in_imm,
+    input           `NPC_WORD   in_shamt,
     input   reg     [2:0]       in_branch_op,
     input   reg     [ 2:0]      in_load_size,
     input   reg     [ 2:0]      in_store_size,
@@ -50,11 +50,11 @@ module EXU (
     output  reg                 out_exception_valid,
     output  reg     [31:0]      out_exception_cause,
     output                      out_redirect_fire,
-    output          [31:0]      out_redirect_fire_pc,
+    output          `NPC_WORD   out_redirect_fire_pc,
 
     output  reg                 out_bp_update_en,
-    output  reg     [31:0]      out_bp_pc,
-    output  reg     [31:0]      out_bp_target,
+    output  reg     `NPC_WORD   out_bp_pc,
+    output  reg     `NPC_WORD   out_bp_target,
     output  reg                 out_bp_taken,
 
     output  reg                 out_is_load,
@@ -65,15 +65,15 @@ module EXU (
     output  reg                 out_csr_wen,
     output  reg                 out_csr_op_sel,
     output  reg     [11:0]      out_csr_addr,
-    output  reg     [31:0]      out_src1_data,
+    output  reg     `NPC_WORD   out_src1_data,
     output          [ 2:0]      out_load_size,
     output          [ 2:0]      out_store_size,
-    output  reg     [31:0]      out_wb_data,
-    output  reg     [31:0]      out_store_data,
-    output  reg     [31:0]      out_mem_addr,
+    output  reg     `NPC_WORD   out_wb_data,
+    output  reg     `NPC_WORD   out_store_data,
+    output  reg     `NPC_WORD   out_mem_addr,
     output  reg     [31:0]      out_inst,
-    output  reg     [31:0]      out_pc,
-    output  reg     [31:0]      out_npc,
+    output  reg     `NPC_WORD   out_pc,
+    output  reg     `NPC_WORD   out_npc,
 
     output                      out_rf_we,
     output          [ 4:0]      out_rd,
@@ -104,8 +104,7 @@ end
             //     out_pc, out_inst, out_valid, in_ready, $time
             // );
 
-            if ((out_pc == 32'h00000000) ||
-                (out_inst == 32'h00000000)) begin
+            if (!out_exception_valid && ((out_pc == '0) || (out_inst == '0))) begin
                 $error(
                     "[PIPE ERROR] stage=EXU->LSU pc=%08x inst=%08x valid=%b ready=%b time=%0t",
                     out_pc, out_inst, out_valid, in_ready, $time
@@ -117,26 +116,39 @@ end
 
 `endif
 
-reg     [31:0]      jalr_target;
-reg     [31:0]      jal_target;
-reg     [31:0]      branch_target;
+// Reject accesses the 32-bit physical bus cannot represent before
+// truncating the address. In particular, never issue half of a bad SD.
+`ifdef NPC_RV64
+wire [2:0] align_mask = (3'b001 << in_inst[13:12]) - 1'b1;
+wire unaligned = |(alu_result[2:0] & align_mask);
+wire mem_fault = (in_is_load || in_is_store) && (unaligned || |alu_result[63:32]);
+wire [31:0] mem_cause = in_is_store ? (unaligned ? 32'd6 : 32'd7)
+                                    : (unaligned ? 32'd4 : 32'd5);
+`else
+wire mem_fault = 1'b0;
+wire [31:0] mem_cause = 0;
+`endif
+
+reg     `NPC_WORD   jalr_target;
+reg     `NPC_WORD   jal_target;
+reg     `NPC_WORD   branch_target;
 
 always @(posedge clk) begin
         if (reset || in_flush) begin
             out_valid           <= 1'b0;
-            out_pc              <= 32'b0;
-            out_inst            <= 32'b0;
-            out_npc             <= 32'b0;
+            out_pc              <= '0;
+            out_inst            <= '0;
+            out_npc             <= '0;
 
             out_is_mret         <= 1'b0;
             out_exception_valid <= 1'b0;
-            out_exception_cause <= 32'b0;
+            out_exception_cause <= '0;
         end
         else begin
             if (exu_in_fire) begin
                 out_valid <= 1'b1;
-                out_is_load         <= in_is_load       ;
-                out_is_store        <= in_is_store      ;
+                out_is_load         <= in_is_load && !mem_fault;
+                out_is_store        <= in_is_store && !mem_fault;
                 out_is_fencei       <= in_is_fencei     ;
                 out_is_mret         <= in_is_mret       ;
                 out_wb_sel          <= in_wb_sel        ;
@@ -146,7 +158,7 @@ always @(posedge clk) begin
                 out_src1_data       <= rs1_data         ;
                 out_load_size       <= in_load_size     ;
                 out_store_size      <= in_store_size    ;
-                out_rf_we           <= in_rf_we         ;
+                out_rf_we           <= in_rf_we && !mem_fault;
                 out_rd              <= in_rd            ;
                 out_mem_addr        <= alu_result       ;
                 out_store_data      <= store_data       ;
@@ -155,8 +167,8 @@ always @(posedge clk) begin
                 out_inst            <= in_inst          ;
                 out_npc             <= resolved_npc;
 
-                out_exception_valid <= in_exception_valid;
-                out_exception_cause <= in_exception_cause;
+                out_exception_valid <= in_exception_valid || mem_fault;
+                out_exception_cause <= mem_fault ? mem_cause : in_exception_cause;
             end
             else if (out_valid & in_ready) begin
                 out_valid <= 1'b0;
@@ -165,16 +177,16 @@ always @(posedge clk) begin
     end
 
 
-wire    [31:0]  redirect_pc;
+wire    `NPC_WORD  redirect_pc;
 wire            redirect_valid;
 wire            branch_op_valid;
 wire            valid_cond_branch;
-wire    [31:0]  actual_next_pc;
+wire    `NPC_WORD  actual_next_pc;
 wire            branch_mispredict;
-wire    [31:0]  resolved_npc;
-reg     [31:0]  wb_data;
-wire    [31:0]  store_data;
-wire    [31:0]  alu_result;
+wire    `NPC_WORD  resolved_npc;
+reg     `NPC_WORD  wb_data;
+wire    `NPC_WORD  store_data;
+wire    `NPC_WORD  alu_result;
 wire    [ 4:0]  rs1_idx;
 wire    [ 4:0]  rs2_idx;
 wire            rs1_match_exu;
@@ -189,11 +201,11 @@ wire    [ 1:0]  rs2_forward_sel;
 wire            rs1_stall;
 wire            rs2_stall;
 wire            raw_stall;
-reg     [31:0]  rs1_data;
-reg     [31:0]  rs2_data;
+reg     `NPC_WORD  rs1_data;
+reg     `NPC_WORD  rs2_data;
 reg             branch_taken;
-reg     [31:0]  alu_src1;
-reg     [31:0]  alu_src2;
+reg     `NPC_WORD  alu_src1;
+reg     `NPC_WORD  alu_src2;
 reg     [ 3:0]  alu_flags;
 
 localparam [1:0] FWD_ORIG = 2'b00;
@@ -206,16 +218,16 @@ always @(*) begin
         FWD_ORIG:   rs1_data = in_src1_data;
         FWD_EXU:    rs1_data = out_wb_data;
         FWD_WBU:    rs1_data = in_wbu_wdata;
-        FWD_WAIT:   rs1_data = 32'b0;
-        default:    rs1_data = 32'b0;
+        FWD_WAIT:   rs1_data = '0;
+        default:    rs1_data = '0;
     endcase
 
     case (rs2_forward_sel)
         FWD_ORIG:   rs2_data = in_src2_data;
         FWD_EXU:    rs2_data = out_wb_data;
         FWD_WBU:    rs2_data = in_wbu_wdata;
-        FWD_WAIT:   rs2_data = 32'b0;
-        default:    rs2_data = 32'b0;
+        FWD_WAIT:   rs2_data = '0;
+        default:    rs2_data = '0;
     endcase
 end
 
@@ -226,7 +238,7 @@ always @(*) begin
     case (in_alu_src1_sel)
         `NPC_RS1_DATA: alu_src1 = rs1_data;
         `NPC_CUR_PC:  alu_src1 = in_pc;
-        `NPC_ZERO:  alu_src1 = 32'b0;
+        `NPC_ZERO:  alu_src1 = '0;
         default:;
     endcase
     
@@ -254,7 +266,7 @@ ALU alu(
     assign out_rf_raddr2 = rs2_idx;
 
     assign out_ready = (!out_valid || in_ready) && !raw_stall;
-    assign store_data = in_is_store ? rs2_data : 32'b0;
+    assign store_data = in_is_store ? rs2_data : '0;
     assign rs1_match_exu = 
         in_valid &&
         out_valid &&
@@ -379,7 +391,7 @@ assign branch_op_valid =
 assign valid_cond_branch = in_is_branch && branch_op_valid;
 
 assign actual_next_pc =
-    branch_taken ? branch_target : (in_pc + 32'd4);
+    branch_taken ? branch_target : (in_pc + 4);
 
 assign branch_mispredict =
     valid_cond_branch &&
@@ -388,9 +400,9 @@ assign branch_mispredict =
 always @(*) begin
     case (in_wb_sel)
         `NPC_ALU: wb_data = alu_result;
-        `NPC_PC4: wb_data = in_pc + 32'h4;
-        `NPC_CSR: wb_data = 32'b0;
-        `NPC_MEM: wb_data = 32'b0;
+        `NPC_PC4: wb_data = in_pc + 4;
+        `NPC_CSR: wb_data = '0;
+        `NPC_MEM: wb_data = '0;
     endcase
 end
 
@@ -404,7 +416,7 @@ assign redirect_pc =
         in_is_jal           ? jal_target    :
         in_is_jalr          ? jalr_target   :
         branch_mispredict   ? actual_next_pc :
-                            32'b0;
+                            '0;
 
 assign out_redirect_fire_pc = redirect_pc;
 assign out_redirect_fire = !reset && exu_in_fire && redirect_valid;
@@ -412,7 +424,7 @@ assign out_redirect_fire = !reset && exu_in_fire && redirect_valid;
 
 always @(*) begin
     jal_target = in_imm + in_pc;
-    jalr_target = (in_imm + rs1_data) & ~1;
+    jalr_target = (in_imm + rs1_data) & ~`NPC_XLEN'(1);
     branch_target = jal_target; 
 end
 
@@ -420,6 +432,6 @@ assign resolved_npc =
     in_is_jal           ? jal_target    :
     in_is_jalr          ? jalr_target   :
     valid_cond_branch   ? actual_next_pc :
-                        (in_pc + 32'd4);
+                        (in_pc + 4);
 
 endmodule

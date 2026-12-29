@@ -16,8 +16,15 @@
     `endif
 `endif
 
-// Global width
-`define NPC_XLEN 32
+// Instructions and the physical AXI interface stay 32 bits in both builds.
+`ifdef NPC_RV64
+    `define NPC_XLEN 64
+    `define NPC_RF_BITS 5
+`else
+    `define NPC_XLEN 32
+    `define NPC_RF_BITS 4
+`endif
+`define NPC_WORD [`NPC_XLEN-1:0]
 
 // Memory map
 //`define NPC_PMEM_BASE 32'h8000_0000
@@ -68,6 +75,12 @@
 `define NPC_ALU_SRA   4'd7
 `define NPC_ALU_SLT   4'd8
 `define NPC_ALU_SLTU  4'd9
+
+`define NPC_ALU_ADDW  4'd10
+`define NPC_ALU_SUBW  4'd11
+`define NPC_ALU_SLLW  4'd12
+`define NPC_ALU_SRLW  4'd13
+`define NPC_ALU_SRAW  4'd14
 
 // flags bit positions (alu_flags[3:0])
 `define ALU_FLAG_ZERO      0

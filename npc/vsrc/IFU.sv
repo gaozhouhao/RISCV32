@@ -7,15 +7,15 @@ module IFU(
     AXI_IF.master           axi,
 
     input                   in_fencei_done,
-    input       [31:0]      in_redirect_pc,
+    input       `NPC_WORD   in_redirect_pc,
     input                   in_redirect_fire,
-    input       [31:0]      in_predicted_next_pc,
+    input       `NPC_WORD   in_predicted_next_pc,
     input                   in_ready,
 
-    output reg  [31:0]      out_pc/* verilator public_flat_rd */,
+    output reg  `NPC_WORD   out_pc/* verilator public_flat_rd */,
     output reg  [31:0]      out_inst,
-    output      [31:0]      out_bp_query_pc,
-    output reg  [31:0]      out_predicted_next_pc,
+    output      `NPC_WORD   out_bp_query_pc,
+    output reg  `NPC_WORD   out_predicted_next_pc,
     output reg              out_icache_flush,
     output reg              out_fencei_flush_done,
 
@@ -53,8 +53,8 @@ module IFU(
             // );
 
             if (!out_exception_valid &&
-                ((out_pc == 32'h00000000) ||
-                 (out_inst == 32'h00000000))) begin
+                ((out_pc == '0) ||
+                 (out_inst == '0))) begin
                 $error(
                     "[PIPE ERROR] stage=IFU->IDU pc=%08x inst=%08x valid=%b ready=%b time=%0t",
                     out_pc, out_inst, out_valid, in_ready, $time
@@ -71,8 +71,8 @@ module IFU(
             //     fetch_pc, axi.rdata, axi.rvalid, axi.rready, $time
             // );
 
-            if ((fetch_pc == 32'h00000000) ||
-                (axi.rdata == 32'h00000000)) begin
+            if ((fetch_pc == '0) ||
+                (axi.rdata == '0)) begin
                 $error(
                     "[PIPE ERROR] stage=IFU-AXI-R pc=%08x inst=%08x valid=%b ready=%b time=%0t",
                     fetch_pc, axi.rdata, axi.rvalid, axi.rready, $time
@@ -85,6 +85,14 @@ module IFU(
 
     reg exception_pending;
     wire fetch_pc_misaligned = |fetch_pc[1:0];
+`ifdef NPC_RV64
+    wire fetch_fault = fetch_pc_misaligned || |fetch_pc[63:32];
+    assign axi.arsize = 3'd2;
+    assign axi.arlen = 0;
+    assign axi.arburst = 0;
+`else
+    wire fetch_fault = fetch_pc_misaligned;
+`endif
 
     wire ifu_out_fire;
     assign ifu_out_fire = out_valid && in_ready;
@@ -92,8 +100,8 @@ module IFU(
     wire ifu_ar_fire = axi.arvalid && axi.arready;
     wire ifu_r_fire  = axi.rvalid && axi.rready;
 
-    reg [31:0] outstanding_pc;
-    reg [31:0] outstanding_predicted_next_pc;
+    reg `NPC_WORD outstanding_pc;
+    reg `NPC_WORD outstanding_predicted_next_pc;
     reg outstanding_stale;
 
     wire drop_response = ifu_r_fire && (outstanding_stale || in_redirect_fire);
@@ -106,19 +114,19 @@ module IFU(
 
     axi_state_t axi_state;
 
-    reg [31:0] fetch_pc;
+    reg `NPC_WORD fetch_pc;
 
     assign out_bp_query_pc = fetch_pc;
 
-    assign axi.araddr  = outstanding_pc;
+    assign axi.araddr  = outstanding_pc[31:0];
     assign axi.arvalid = (axi_state == AXI_SEND_AR);
     assign axi.rready  = (axi_state == AXI_WAIT_R) && (!out_valid || in_ready);
 
     always @(posedge clk) begin
         if (reset) begin
             axi_state       <= AXI_IDLE;
-            outstanding_pc  <= `RESET_PC;
-            outstanding_predicted_next_pc   <= 32'b0;
+            outstanding_pc  <= `NPC_XLEN'(`RESET_PC);
+            outstanding_predicted_next_pc   <= '0;
             outstanding_stale <= 1'b0;
         end
         else begin
@@ -129,7 +137,7 @@ module IFU(
                         fencei_state == FENCEI_IDLE &&
                         !in_fencei_done &&
                         !in_redirect_fire &&
-                        !fetch_pc_misaligned &&
+                        !fetch_fault &&
                         !exception_pending) begin
 
                         axi_state       <= AXI_SEND_AR;
@@ -190,7 +198,13 @@ module IFU(
                 end
 
                 FENCEI_WAIT: begin
+                    // In standalone mode ARREADY requires an active request.
+                    // After draining there is no cache to wait for.
+`ifdef ARCH_NPC
+                    if (axi_state == AXI_IDLE && (`NPC_XLEN == 64 || axi.arready)) begin
+`else
                     if (axi_state == AXI_IDLE && axi.arready) begin
+`endif
                         fencei_state <= FENCEI_BUSY;
                         out_icache_flush <= 1'b1;
                     end
@@ -223,12 +237,12 @@ module IFU(
         if (reset == 1'b1) begin
             ifu_state <= IFU_EMPTY;
 
-            fetch_pc <= `RESET_PC;
-            out_pc <= 32'b0;
-            out_inst <= 32'b0;
-            out_predicted_next_pc <= 32'b0;
+            fetch_pc <= `NPC_XLEN'(`RESET_PC);
+            out_pc <= '0;
+            out_inst <= '0;
+            out_predicted_next_pc <= '0;
             out_exception_valid <= 1'b0;
-            out_exception_cause <= 32'b0;
+            out_exception_cause <= '0;
             exception_pending <= 1'b0;
         end
 
@@ -236,7 +250,7 @@ module IFU(
             ifu_state <= IFU_EMPTY;
             fetch_pc <= in_redirect_pc;
             out_exception_valid <= 1'b0;
-            out_exception_cause <= 32'b0;
+            out_exception_cause <= '0;
             exception_pending <= 1'b0;
         end
 
@@ -245,7 +259,7 @@ module IFU(
                 fetch_pc <= out_pc;
             ifu_state <= IFU_EMPTY;
             out_exception_valid <= 1'b0;
-            out_exception_cause <= 32'b0;
+            out_exception_cause <= '0;
             exception_pending <= 1'b0;
         end
 
@@ -253,12 +267,12 @@ module IFU(
             case (ifu_state)
 
                 IFU_EMPTY: begin
-                    if (fetch_pc_misaligned && !exception_pending) begin
+                    if (fetch_fault && !exception_pending) begin
                         ifu_state           <= IFU_VALID;
                         out_pc              <= fetch_pc;
-                        out_inst            <= 32'b0;
+                        out_inst            <= '0;
                         out_exception_valid <= 1'b1;
-                        out_exception_cause <= 32'd0;
+                        out_exception_cause <= fetch_pc_misaligned ? 32'd0 : 32'd1;
                         exception_pending   <= 1'b1;
                     end
 
@@ -274,7 +288,7 @@ module IFU(
                             out_pc <= outstanding_pc;
                             out_predicted_next_pc <= outstanding_predicted_next_pc;
                             out_exception_valid <= 1'b0;
-                            out_exception_cause <= 32'b0;
+                            out_exception_cause <= '0;
                         end
                     end
                 end

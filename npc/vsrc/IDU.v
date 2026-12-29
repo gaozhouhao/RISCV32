@@ -3,14 +3,14 @@ module IDU(
     input                   clk,
     input                   reset,
     input   reg     [31:0]  in_inst,
-    input           [31:0]  in_pc,
-    input           [31:0]  in_predicted_next_pc,
+    input           `NPC_WORD  in_pc,
+    input           `NPC_WORD  in_predicted_next_pc,
     input                   in_exception_valid,
     input           [31:0]  in_exception_cause,
     input                   in_exu_redirect_fire,
-    input           [31:0]  in_exu_redirect_pc,
+    input           `NPC_WORD  in_exu_redirect_pc,
     input                   in_wbu_redirect_fire,
-    input           [31:0]  in_wbu_redirect_pc,
+    input           `NPC_WORD  in_wbu_redirect_pc,
     input                   in_fencei_flush_done,
     input                   in_valid,
     input                   in_ready,
@@ -24,7 +24,7 @@ module IDU(
     output                  out_ready,
     output                  out_valid,
     output                  out_redirect_fire,
-    output          [31:0]  out_redirect_pc,
+    output          `NPC_WORD  out_redirect_pc,
     
     output  reg             out_rf_we,
     output  reg             out_csr_wen,
@@ -45,13 +45,13 @@ module IDU(
 
     output  reg     [ 1:0]  out_alu_src2_sel,
     output  reg     [ 1:0]  out_alu_src1_sel,
-    output  reg     [31:0]  out_pc,
-    output  reg     [31:0]  out_predicted_next_pc,
+    output  reg     `NPC_WORD  out_pc,
+    output  reg     `NPC_WORD  out_predicted_next_pc,
     output  reg     [31:0]  out_inst,
     output  reg     [ 3:0]  out_alu_op,
     output          [ 4:0]  out_rd,
-    output          [31:0]  out_imm,
-    output          [31:0]  out_shamt,
+    output          `NPC_WORD  out_imm,
+    output          `NPC_WORD  out_shamt,
     output          [11:0]  out_csr_addr,
 
     output  reg             out_uses_rs1,
@@ -63,7 +63,7 @@ module IDU(
 `ifdef VERILATOR
     import perf_pkg::*;
 `endif
-wire    [31:0]  immI, immS, immB, immU, immJ;
+wire    `NPC_WORD  immI, immS, immB, immU, immJ;
 
 wire    [6:0]   opcode;
 wire    [6:0]   funct7;
@@ -77,12 +77,12 @@ assign rs1_idx = in_inst[19:15];
 
 assign rd   = in_inst[11:7];
 
-assign immI = {{20{in_inst[31]}},in_inst[31:20]};
-assign immU = {in_inst[31:12],{12{1'b0}}};
-assign immS = {{20{in_inst[31]}},in_inst[31:25],in_inst[11:7]};
-assign immB = {{20{in_inst[31]}}, in_inst[7], in_inst[30:25] ,in_inst[11:8] ,1'b0};
-assign immJ = {{12{in_inst[31]}}, in_inst[19:12], in_inst[20], in_inst[30:21], 1'b0};//out_imm[20|10:1|11|19:12]
-assign shamt = {{27{1'b0}}, in_inst[24:20]};
+assign immI = {{(`NPC_XLEN-12){in_inst[31]}},in_inst[31:20]};
+assign immU = `NPC_XLEN'($signed({in_inst[31:12], 12'b0}));
+assign immS = {{(`NPC_XLEN-12){in_inst[31]}},in_inst[31:25],in_inst[11:7]};
+assign immB = {{(`NPC_XLEN-12){in_inst[31]}}, in_inst[7], in_inst[30:25] ,in_inst[11:8] ,1'b0};
+assign immJ = {{(`NPC_XLEN-20){in_inst[31]}}, in_inst[19:12], in_inst[20], in_inst[30:21], 1'b0};//out_imm[20|10:1|11|19:12]
+assign shamt = `NPC_XLEN'(in_inst[20 +: $clog2(`NPC_XLEN)]);
 assign csr_addr = in_inst[31:20];
 
 assign branch_op = funct3;
@@ -100,7 +100,7 @@ assign out_redirect_fire = redirect_fire;
 assign out_redirect_pc =
     in_wbu_redirect_fire ? in_wbu_redirect_pc :
     in_exu_redirect_fire ? in_exu_redirect_pc :
-                           32'b0;
+                           '0;
 
 assign out_ready =
     !redirect_fire &&
@@ -132,8 +132,8 @@ reg     [ 1:0]  alu_src1_sel;
 reg     [ 3:0]  alu_op      ;
 reg     [ 4:0]  rs1_idx     ;
 reg     [ 4:0]  rd          ;
-reg     [31:0]  imm         ;
-reg     [31:0]  shamt       ;
+reg     `NPC_WORD  imm         ;
+reg     `NPC_WORD  shamt       ;
 reg     [11:0]  csr_addr    ;
 reg             exception_valid;
 reg     [31:0]  exception_cause;
@@ -156,8 +156,8 @@ always @(posedge clk) begin
         // );
 
         if (!out_exception_valid &&
-            ((out_pc == 32'h00000000) ||
-             (out_inst == 32'h00000000))) begin
+            ((out_pc == '0) ||
+             (out_inst == '0))) begin
             $error(
                 "[PIPE ERROR] stage=IDU->EXU pc=%08x inst=%08x valid=%b ready=%b time=%0t",
                 out_pc, out_inst, out_valid, in_ready, $time
@@ -206,12 +206,12 @@ always @(posedge clk) begin
     if (reset == 1'b1) begin
         out_valid <= 1'b0;
         out_exception_valid <= 1'b0;
-        out_exception_cause <= 32'b0;
+        out_exception_cause <= '0;
     end
     else if (redirect_fire) begin
         out_valid <= 1'b0;
         out_exception_valid <= 1'b0;
-        out_exception_cause <= 32'b0;
+        out_exception_cause <= '0;
     end
     else if (idu_in_fire) begin
         out_valid           <=  1'b1            ;
@@ -254,7 +254,7 @@ end
 
 always @(*) begin
     case (opcode)
-        7'b0010011: imm = immI;
+        7'b0010011, 7'b0011011: imm = immI;
         7'b1100111: imm = immI;
         7'b0000011: imm = immI;
         7'b0110111: imm = immU;
@@ -262,7 +262,7 @@ always @(*) begin
         7'b0100011: imm = immS;
         7'b1100011: imm = immB;
         7'b1101111: imm = immJ;
-        default:    imm = 32'b0;
+        default:    imm = '0;
     endcase
 end
 
@@ -288,6 +288,33 @@ always @(*) begin
     is_fencei = 0;
     if(in_valid && out_ready && !in_exception_valid) begin
         case (opcode)
+`ifdef NPC_RV64
+            7'b0011011, 7'b0111011: begin // OP-IMM-32 and OP-32
+                rf_we = 1;
+                alu_src2_sel = opcode[5] ? `NPC_RS2_DATA : `NPC_IMM;
+                case (funct3)
+                    3'b000: begin
+                        if (!opcode[5] || funct7 == 0) alu_op = `NPC_ALU_ADDW;
+                        else if (funct7 == 7'h20) alu_op = `NPC_ALU_SUBW;
+                        else exception_valid = 1;
+                    end
+                    3'b001: begin
+                        if (funct7 == 0) alu_op = `NPC_ALU_SLLW;
+                        else exception_valid = 1;
+                    end
+                    3'b101: begin
+                        if (funct7 == 0) alu_op = `NPC_ALU_SRLW;
+                        else if (funct7 == 7'h20) alu_op = `NPC_ALU_SRAW;
+                        else exception_valid = 1;
+                    end
+                    default: exception_valid = 1;
+                endcase
+                if (exception_valid) begin
+                    exception_cause = 32'd2;
+                    rf_we = 0;
+                end
+            end
+`endif
             7'b0110011: begin
                 rf_we = 1;
                 wb_sel = `NPC_ALU;
@@ -324,8 +351,8 @@ always @(*) begin
                     3'b110: alu_op = `NPC_ALU_OR;//ori
                     3'b101: begin
                         alu_src2_sel = `NPC_SHAMT;
-                        if(funct7 == 7'b0000000) alu_op = `NPC_ALU_SRL;//srli
-                        if(funct7 == 7'b0100000) alu_op = `NPC_ALU_SRA;//srai
+                        if (funct7[6:1] == 0 && (`NPC_XLEN == 64 || !funct7[0])) alu_op = `NPC_ALU_SRL; // srli
+                        if (funct7[6:1] == 6'b010000 && (`NPC_XLEN == 64 || !funct7[0])) alu_op = `NPC_ALU_SRA; // srai
                     end
                     3'b111: alu_op = `NPC_ALU_AND;
                 endcase
@@ -367,7 +394,7 @@ always @(*) begin
                 alu_src2_sel = `NPC_IMM;
                 alu_op = `NPC_ALU_ADD;
             end
-            7'b0000011: begin// lb/lh/lw/lbu/lhu
+            7'b0000011: begin // Loads, including LD and LWU in RV64
                 rf_we = 1;
                 wb_sel = `NPC_MEM;
                 is_load = 1'b1;
@@ -375,7 +402,7 @@ always @(*) begin
                 alu_src2_sel = `NPC_IMM;
                 alu_op = `NPC_ALU_ADD;
             end
-            7'b0100011: begin // sb/sh/sw
+            7'b0100011: begin // Stores, including SD in RV64
                 alu_src1_sel = `NPC_RS1_DATA;
                 alu_src2_sel = `NPC_IMM;
                 alu_op = `NPC_ALU_ADD;
@@ -427,6 +454,21 @@ always @(*) begin
                 exception_cause = 32'd2;
             end
         endcase
+`ifdef NPC_RV64
+        // Do not execute reserved widths or unsupported ALU extensions as
+        // integer additions, shifts, or partial memory transactions.
+        if ((is_load && funct3 == 7) || (is_store && funct3[2]) ||
+            (opcode == 7'b0110011 && funct7 != 0 &&
+             !(funct7 == 7'h20 && (funct3 == 0 || funct3 == 5))) ||
+            (opcode == 7'b0010011 && funct7[6:1] != 0 &&
+             (funct3 == 1 || (funct3 == 5 && funct7[6:1] != 6'b010000)))) begin
+            exception_valid = 1;
+            exception_cause = 32'd2;
+            rf_we = 0;
+            is_load = 0;
+            is_store = 0;
+        end
+`endif
     end
 end
 
@@ -438,11 +480,17 @@ always @(*) begin
     uses_rs2 = 1'b0;
 
     case (opcode)
-        7'b0110011: begin       // OP
+`ifdef NPC_RV64
+        7'b0111011, // OP-32
+`endif
+        7'b0110011: begin // OP
             uses_rs1 = 1'b1;
             uses_rs2 = 1'b1;
         end
-        7'b0010011: begin       // OP-IMM
+`ifdef NPC_RV64
+        7'b0011011, // OP-IMM-32
+`endif
+        7'b0010011: begin // OP-IMM
             uses_rs1 = 1'b1;
         end
         7'b0000011: begin       // LOAD

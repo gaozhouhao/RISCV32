@@ -3,9 +3,9 @@
 module WBU(
     input               clk,
     input               reset,
-    input       [31:0]  in_pc,
+    input       `NPC_WORD  in_pc,
     input       [31:0]  in_inst,
-    input       [31:0]  in_npc,
+    input       `NPC_WORD  in_npc,
 
     input               in_is_mret,
     input               in_exception_valid,
@@ -14,9 +14,9 @@ module WBU(
     input               in_csr_wen,
     input               in_csr_op_sel,
     input       [11:0]  in_csr_addr,
-    input       [31:0]  in_src1_data,
+    input       `NPC_WORD  in_src1_data,
     input               in_valid,
-    input       [31:0]  in_wdata,
+    input       `NPC_WORD  in_wdata,
     input       [ 4:0]  in_waddr,
     input               in_rf_we,
     input               in_is_mmio,
@@ -27,18 +27,18 @@ module WBU(
 
     output              commit_valid,
     output              commit_fire,
-    output      [31:0]  commit_pc,
+    output      `NPC_WORD  commit_pc,
     output      [31:0]  commit_inst,
-    output      [31:0]  commit_npc,
+    output      `NPC_WORD  commit_npc,
     output              commit_ebreak,
     output              commit_skip_ref,
     output              commit_wen,
     output      [ 4:0]  commit_rd,
-    output      [31:0]  commit_wdata,
-    output      [31:0]  out_rdata1,
-    output      [31:0]  out_rdata2,
+    output      `NPC_WORD  commit_wdata,
+    output      `NPC_WORD  out_rdata1,
+    output      `NPC_WORD  out_rdata2,
     output              out_redirect_fire,
-    output      [31:0]  out_redirect_fire_pc,
+    output      `NPC_WORD  out_redirect_fire_pc,
     output              out_fencei_done,
     output              out_ready
 );
@@ -53,8 +53,7 @@ module WBU(
             //     commit_pc, commit_inst, commit_valid, out_ready, $time
             // );
 
-            if ((commit_pc == 32'h00000000) ||
-                (commit_inst == 32'h00000000)) begin
+            if (!in_exception_valid && ((commit_pc == '0) || (commit_inst == '0))) begin
                 $error(
                     "[PIPE ERROR] stage=WBU-COMMIT pc=%08x inst=%08x valid=%b ready=%b time=%0t",
                     commit_pc, commit_inst, commit_valid, out_ready, $time
@@ -65,21 +64,21 @@ module WBU(
     end
 `endif
 
-    reg [31:0] rf [0:15]/* verilator public_flat_rd */;
+    reg `NPC_WORD rf [0:(1 << `NPC_RF_BITS)-1]/* verilator public_flat_rd */;
     integer i;
     initial begin
-        for (i = 0; i < 16; i = i + 1) rf[i] = 32'b0;
+        for (i = 0; i < (1 << `NPC_RF_BITS); i = i + 1) rf[i] = '0;
     end
 
-    wire        [31:0]  csr_rdata;
-    wire        [31:0]  csr_wdata;
-    wire        [31:0]  mtvec_data;
-    wire        [31:0]  mepc_data;
+    wire        `NPC_WORD  csr_rdata;
+    wire        `NPC_WORD  csr_wdata;
+    wire        `NPC_WORD  mtvec_data;
+    wire        `NPC_WORD  mepc_data;
     wire                csr_write_commit;
     wire                exception_commit;
     wire                mret_commit;
     wire                trap_redirect_valid;
-    wire        [31:0]  trap_redirect_pc;
+    wire        `NPC_WORD  trap_redirect_pc;
 
     assign commit_valid = in_valid;
 
@@ -98,9 +97,9 @@ module WBU(
         in_exception_valid || in_is_mret;
 
     assign trap_redirect_pc =
-        in_exception_valid ? {mtvec_data[31:2], 2'b00} :
+        in_exception_valid ? {mtvec_data[`NPC_XLEN-1:2], 2'b00} :
         in_is_mret         ? mepc_data  :
-                            32'b0;
+                            '0;
 
     assign csr_write_commit =
         commit_fire &&
@@ -139,13 +138,13 @@ module WBU(
                 perf_event(PERF_INSTRET);
             `endif
             if (commit_wen) begin
-                rf[commit_rd[3:0]] <= commit_wdata;
+                rf[commit_rd[`NPC_RF_BITS-1:0]] <= commit_wdata;
             end
         end
     end
 
-    assign out_rdata1 = (in_raddr1 == 5'b0)?32'b0:rf[in_raddr1[3:0]];
-    assign out_rdata2 = (in_raddr2 == 5'b0)?32'b0:rf[in_raddr2[3:0]];
+    assign out_rdata1 = (in_raddr1 == 5'b0)?'0:rf[in_raddr1[`NPC_RF_BITS-1:0]];
+    assign out_rdata2 = (in_raddr2 == 5'b0)?'0:rf[in_raddr2[`NPC_RF_BITS-1:0]];
 
     CSR csr(
         .clk(clk),
