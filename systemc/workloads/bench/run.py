@@ -31,7 +31,7 @@ def values(line):
     return dict(item.split("=") for item in line.decode().split()[1:])
 
 
-def measure(task, gshare=None):
+def measure(task, gshare=None, *, predictor_flags=()):
     name, variant = task
     path = OUT / name
     hierarchy = variant not in CASES
@@ -49,6 +49,7 @@ def measure(task, gshare=None):
     if gshare is not None:
         history, entries = gshare
         args += ["--gshare", "--ghr", str(history), "--pht", str(entries)]
+    args.extend(predictor_flags)
     raw = subprocess.check_output(args)
     region, _, rest = raw.partition(b"\n")
     uart, _, verdict = rest.removesuffix(b"\n").rpartition(b"\n")

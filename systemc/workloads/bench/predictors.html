@@ -1,0 +1,27 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>RV64IM · 同容量分支预测对比</title>
+<style>
+body{background:#f3f6f7;color:#17344a;font:15px/1.6 system-ui,sans-serif;font-variant-numeric:tabular-nums;margin:0}
+main{max-width:1100px;margin:auto;padding:24px 16px}h1{font-size:27px;margin:3px 0}
+h2{font-size:17px;margin:18px 0 5px}p,small{color:#4c6576}p{margin:6px 0 12px}
+input{position:absolute;opacity:0}label{background:white;color:#315369;border-radius:7px;display:inline-block;cursor:pointer;padding:6px 16px;margin:4px 4px 8px 0}
+input:checked+label{color:white;background:#17344a}input:focus-visible+label{outline:3px solid #158a89}
+section{display:none}div{overflow:auto;border-radius:12px;border:1px solid #d9e3e9}
+table{min-width:860px;width:100%;border-collapse:collapse;background:white;text-align:right}
+td,th{padding:6px 12px;border-top:1px solid #e7edf1}th{font-size:14px;background:#e8eff3;border:0}
+td:first-child,th:first-child{text-align:left;width:16%}td:nth-child(2),th:nth-child(2){text-align:center}
+.best{background:#dcf5ed;font-weight:650}.up{color:#006757}.down{color:#a04024}
+footer{margin:20px 0;color:#4c6576;font-size:14px}
+/* PANELS */
+</style>
+<main>
+<small>RV64IM　/　SYSTEMC　/　条件分支</small>
+<h1>相同存储预算下的方向预测</h1>
+<p>固定 512 项 BTB，开启 JAL 预测，JALR 全部重定向。浅绿色标出每档最高 IPC，变化列均比较 IPC。</p>
+<!-- RESULTS -->
+<footer>拍数指预测路径的延迟。两拍模式由基础表先给方向，下一拍有分歧时才纠正。取指气泡只统计因此失去的可用请求机会，部分代价会与后端停顿重叠。MPKI 为每千条提交指令中的条件分支误预测数。合计按总提交数和总周期计算。表预算包含标签、有效位和有用位，不含端口和控制逻辑。结果来自五个开源程序片段，尚未做物理时序验证。</footer>
+</main>
+</html>

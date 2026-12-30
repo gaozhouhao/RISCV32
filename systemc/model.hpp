@@ -25,6 +25,8 @@ constexpr Word base = 0x80000000;
 constexpr unsigned ram_bytes = 16 << 20;
 constexpr unsigned reset_edges = 31;
 
+enum class Predictor { Btb, Gshare, Tournament, Tage };
+
 struct Config {
     bool cache = false;
     bool l1d = false; // 32 KiB pipelined L1 in front of the MiB cache
@@ -38,7 +40,9 @@ struct Config {
     unsigned latency = 1;       // AR to first R, external RAM only
     unsigned lines = 4;         // 16 bytes/line
     bool jal_btb = rv64m;       // share the conditional BTB with direct jumps
-    bool gshare = false;
+    Predictor predictor = Predictor::Btb;
+    unsigned predictor_kib{};
+    bool late_prediction = false;
     unsigned history_bits = 8, pht_entries = 4096;
     unsigned predictors = rv64m ? 512 : 32;   // zero selects always fall-through
 };
@@ -62,6 +66,7 @@ struct Sample {
     Word if_data{}, if_take{};
     Word br_resolve{}, br_btb_hit{}, br_mispred{};
     Word ghr{}, resolved_ghr{}, pht_index{}, br_index{}, br_taken{}, br_pred_taken{};
+    Word br_provider{}, bp_override{}, bp_bubble{}, override_pc{};
     Word jal_resolve{}, jal_btb_hit{}, jalr_resolve{};
     Word mem_rd_delay{}, mem_rd_wait{}, mem_rd_row{};
     Word mem_wr_delay{}, mem_wr_wait{}, mem_wr_row{};
@@ -74,7 +79,7 @@ struct Sample {
 struct Stats {
     uint64_t cycles{}, retired{}, loads{}, stores{}, branches{}, taken{}, mispred{}, jumps{};
     uint64_t btb_hits{}, btb_hit_mispred{}, jal{}, returns{};
-    uint64_t direction_misses{};
+    uint64_t direction_misses{}, bp_overrides{}, bp_bubbles{};
     uint64_t jal_btb_hits{}, jal_redirects{};
     uint64_t raw{}, decode_wait{}, redirects{}, hits{}, misses{}, dropped{};
     uint64_t dc_hits{}, dc_misses{}, dc_writebacks{}, dc_refills{}, dc_busy{};

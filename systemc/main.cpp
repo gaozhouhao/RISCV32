@@ -30,6 +30,7 @@ constexpr Field fields[] = {
     FIELD(if_data), FIELD(if_take),
     FIELD(br_resolve), FIELD(br_btb_hit), FIELD(br_mispred),
     FIELD(ghr), FIELD(resolved_ghr), FIELD(pht_index), FIELD(br_index), FIELD(br_taken), FIELD(br_pred_taken),
+    FIELD(br_provider), FIELD(bp_override), FIELD(bp_bubble), FIELD(override_pc),
     FIELD(jal_resolve), FIELD(jal_btb_hit), FIELD(jalr_resolve),
     FIELD(mem_rd_delay), FIELD(mem_rd_wait), FIELD(mem_rd_row),
     FIELD(mem_wr_delay), FIELD(mem_wr_wait), FIELD(mem_wr_row),
@@ -96,6 +97,7 @@ void report(const Core& cpu, const char* verdict) {
         std::cout << " btb_hits=" << s.btb_hits << " btb_hit_mispred=" << s.btb_hit_mispred
                   << " jal=" << s.jal << " returns=" << s.returns
                   << " direction_misses=" << s.direction_misses
+                  << " bp_overrides=" << s.bp_overrides << " bp_bubbles=" << s.bp_bubbles
                   << " jal_btb_hits=" << s.jal_btb_hits << " jal_redirects=" << s.jal_redirects
                   << " mul=" << s.multiplies << " div_rem=" << s.divides
                   << " full_stalls=" << s.full_stalls << " div_stalls=" << s.div_stalls
@@ -118,6 +120,11 @@ int sc_main(int argc, char** argv) try {
     using namespace rv;
     using namespace sc_core;
     Config cfg;
+    auto select_predictor = [&](Predictor kind) {
+        if (cfg.predictor != Predictor::Btb && cfg.predictor != kind)
+            throw std::runtime_error("choose one direction predictor");
+        cfg.predictor = kind;
+    };
 #ifdef REF_YSYXSOC
     cfg.cache = true;
 #endif
@@ -133,14 +140,14 @@ int sc_main(int argc, char** argv) try {
         else if (rv64m && key == "--ysyx-icache") cfg.cache = cfg.ysyx_icache = true;
         else if (rv64m && key == "--roi") roi = true;
         else if (rv64m && key == "--no-jal-btb") cfg.jal_btb = false;
-        else if (rv64m && key == "--gshare") cfg.gshare = true;
-        else if (rv64m && key == "--ghr" && i + 1 < argc) {
-            cfg.gshare = true;
-            cfg.history_bits = number(argv[++i]);
-        } else if (rv64m && key == "--pht" && i + 1 < argc) {
-            cfg.gshare = true;
-            cfg.pht_entries = number(argv[++i]);
-        }
+        else if (rv64m && key == "--gshare") select_predictor(Predictor::Gshare);
+        else if (rv64m && (key == "--ghr" || key == "--pht") && i + 1 < argc) {
+            select_predictor(Predictor::Gshare);
+            (key == "--ghr" ? cfg.history_bits : cfg.pht_entries) = number(argv[++i]);
+        } else if (rv64m && (key == "--tage" || key == "--tournament") && i + 1 < argc) {
+            select_predictor(key == "--tage" ? Predictor::Tage : Predictor::Tournament);
+            cfg.predictor_kib = number(argv[++i]);
+        } else if (rv64m && key == "--bp-late") cfg.late_prediction = true;
         else if (rv64m && key == "--dcache") cfg.dcache_mib = 4;
         else if (rv64m && key == "--l1d") cfg.l1d = true;
         else if (rv64m && key == "--l1d-blocking") cfg.l1d = cfg.l1_blocking = true;
@@ -181,8 +188,16 @@ int sc_main(int argc, char** argv) try {
         if (explicit_size) throw std::runtime_error("--l1d requires a nonzero L2 size");
         cfg.dcache_mib = 4;
     }
-    if (cfg.gshare && !cfg.predictors)
-        throw std::runtime_error("Gshare requires a nonzero BTB");
+    if (cfg.predictor != Predictor::Btb && !cfg.predictors)
+        throw std::runtime_error("direction prediction requires a nonzero BTB");
+    if (cfg.predictor == Predictor::Tage || cfg.predictor == Predictor::Tournament) {
+        const unsigned k = cfg.predictor_kib;
+        if (!k || k > 8 || (k & (k - 1)))
+            throw std::runtime_error("predictor budget must be 1, 2, 4 or 8 KiB");
+        cfg.history_bits = cfg.predictor == Predictor::Tage ? 32 : (k <= 2 ? 12 : 16);
+    } else if (cfg.late_prediction) {
+        throw std::runtime_error("--bp-late requires --tage or --tournament");
+    }
     if (cfg.history_bits > 32)
         throw std::runtime_error("--ghr must be between 0 and 32");
     if (cfg.pht_entries < 2 || cfg.pht_entries > 65536 || (cfg.pht_entries & (cfg.pht_entries - 1)))
@@ -211,7 +226,8 @@ int sc_main(int argc, char** argv) try {
             "[--l1d | --l1d-blocking] [--dcache | --dcache-mib N] [--dc-latency N] [--ram-mib N] [--roi] "
             "[--latency N] [--write-latency N] [--beat-gap N] [--split-store] "
             "[--activate N --precharge N --turnaround N] [--bp N] [--no-jal-btb] "
-            "[--gshare] [--ghr N] [--pht N] [--max N] [--trace FILE]" :
+            "[--gshare] [--ghr N] [--pht N] [--tage KiB | --tournament KiB] [--bp-late] "
+            "[--max N] [--trace FILE]" :
             "usage: IMAGE.bin [--cache --latency N --lines N --split-store] [--bp N] [--max N] [--trace FILE]");
 #ifdef LOCKSTEP
     if (cfg.predictors != 32 || cfg.lines != 4)

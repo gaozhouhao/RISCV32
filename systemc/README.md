@@ -22,6 +22,8 @@ RV64IM 默认由条件分支与 JAL 共享 512 项直接映射 BTB，JALR 仍在
 
 RV64IM 可用 `--gshare --ghr 12 --pht 8192` 试验独立的方向表。`make check-gshare` 逐拍检查历史恢复与计数器，`make bench-gshare` 扫描历史长度和 PHT 容量。详见 [Gshare 实验](GSHARE.md)。
 
+`make bench-predictors` 比较同容量 Gshare、Tournament 和简化 TAGE，覆盖一拍查询和两拍纠正。`make check-predictors` 独立重放预测与恢复。详见[多表预测实验](PREDICTORS.md)。
+
 ## RV64IM 执行单元
 
 ```bash
@@ -138,6 +140,9 @@ build/rv32sc build/cache/pipeline.bin --cache --latency 8
 | `--gshare` | 仅 RV64IM。启用独立两位方向表，需要非零 BTB。默认关闭 |
 | `--ghr N` | 启用 Gshare，历史 0 至 32 位，缺省 8。0 只用 PC 索引 |
 | `--pht N` | 启用 Gshare，方向表 2 至 65536 项，要求 2 的幂，缺省 4096 |
+| `--tournament K` | RV64IM 按 PC 选择基础表或 Gshare，方向表总预算 K 为 1、2、4、8 KiB 之一 |
+| `--tage K` | RV64IM 四张带标签历史表与基础表，方向表总预算同上 |
+| `--bp-late` | 搭配上述任一多表预测器，第一拍用基础表，第二拍纠正。默认一拍 |
 | `--split-store` | 外部 RAM 先接收 AW，下一拍接收 W，RV32E 可复现写通道死锁，RV64 验证分拍完成 |
 | `--max N` | 最大执行周期，默认 10000000 |
 | `--trace FILE` | 将逐拍信号写入 CSV，会覆盖同名文件 |

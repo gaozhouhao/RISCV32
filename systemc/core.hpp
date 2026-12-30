@@ -1,5 +1,6 @@
 #pragma once
 #include "model.hpp"
+#include "direction.hpp"
 #include "memory_timing.hpp"
 #include "dcache.hpp"
 #include <systemc>
@@ -21,7 +22,7 @@ private:
     enum class Op { Alu, Imm, Lui, Auipc, Jal, Jalr, Branch, Load, Store,
                     Mul, Div, Csr, Mret, FenceI, Trap, Nop };
     struct Direction {
-        uint16_t index{};
+        DirectionTables::Lookup lookup;
         bool conditional{}, taken{}; // BTB-recognized branch and its predicted direction
     };
     struct Slot {
@@ -59,6 +60,8 @@ private:
         Word fetch_pc = base, request = base, predicted{};
         bool predicted_hit{};
         Direction fetch_direction;
+        bool override_pending{};
+        Word override_pc{};
         uint32_t ghr{}, resolved_ghr{};
         Fetch fetch = Idle;
         bool stale{}, exception_pending{}, trap_pending{}, fence_pending{}, flush_done{};
@@ -90,8 +93,7 @@ private:
     L1Data l1;
     bool sram(Word addr) const { return addr - base < (Word(cfg.ram_mib) << 20); }
     std::vector<Entry> bp;
-    std::vector<uint8_t> pht;
-    unsigned index_bits{};
+    DirectionTables directions;
     uint32_t history_mask{};
     std::vector<Line> lines;
     std::array<Word, register_count> regs{};
@@ -100,7 +102,7 @@ private:
 
     static Slot decode(Word pc, Beat inst, Word pred);
     static Slot execute(Slot d, Word a, Word b, bool& taken);
-    struct Prediction { Word next; bool hit; Direction direction; };
+    struct Prediction { Word next; bool hit; Direction direction; Word target{}; };
     void advance_history(State& next, bool branch, bool taken) const;
     Prediction predict(Word pc) const;
     void train(const Slot& x, bool taken);

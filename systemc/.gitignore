@@ -15,3 +15,4 @@ build/
 !workloads/bench/*.c
 !workloads/bench/*.h
 !workloads/bench/gshare.html
+!workloads/bench/predictors.html
