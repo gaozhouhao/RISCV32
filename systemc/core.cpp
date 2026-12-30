@@ -1,4 +1,7 @@
 #include "core.hpp"
+#ifdef NPC_RV64M
+#include "experiments/divider/muldiv_timing.hpp"
+#endif
 #include <algorithm>
 #include <stdexcept>
 
@@ -20,6 +23,38 @@ Word load(Word v, Word addr, unsigned f3) {
     default: return 0;
     }
 }
+#ifdef NPC_RV64M
+Word product(Word a, Word b, unsigned f3, bool word) {
+    if (word) return sext(a * b, 32);
+    if (f3 == 0) return a * b;
+    // The high half of the unsigned product needs one correction for
+    // each operand interpreted as negative. MULHSU signs only rs1.
+    Word high = Word((__uint128_t(a) * b) >> 64);
+    if (f3 != 3 && (a >> 63)) high -= b;
+    if (f3 == 1 && (b >> 63)) high -= a;
+    return high;
+}
+
+Word quotient_or_remainder(Word a, Word b, unsigned f3, bool word) {
+    const bool sign = !(f3 & 1);
+    const bool rem = f3 & 2;
+    if (word) {
+        a = sign ? sext(a, 32) : uint32_t(a);
+        b = sign ? sext(b, 32) : uint32_t(b);
+    }
+    const bool neg_a = sign && (a >> 63);
+    const bool neg_b = sign && (b >> 63);
+    // Unsigned magnitude handles MIN / -1 without host signed overflow.
+    const Word x = neg_a ? -a : a;
+    const Word y = neg_b ? -b : b;
+    Word value;
+    if (!y) value = rem ? a : ~Word(0);
+    else if (rem) value = neg_a ? -(x % y) : x % y;
+    else value = neg_a != neg_b ? -(x / y) : x / y;
+    return word ? sext(value, 32) : value;
+}
+#endif
+
 bool serial(Word addr) { return (addr >> 12) == 0x10000; }
 bool sram(Word addr) { return addr - base < ram_bytes; }
 } // namespace
@@ -46,6 +81,13 @@ Core::Slot Core::decode(Word pc, Beat i, Word pred) {
     }
     const unsigned opcode = i & 127;
     const unsigned funct7 = i >> 25;
+    if (rv64m && funct7 == 1 &&
+        (opcode == 0x33 || (opcode == 0x3b && (u.f3() == 0 || u.f3() >= 4)))) {
+        u.op = u.f3() < 4 ? Op::Mul : Op::Div;
+        u.word_op = opcode == 0x3b;
+        u.write = u.use1 = u.use2 = true;
+        return u;
+    }
     if (rv64 && ((opcode == 0x03 && u.f3() == 7) ||
                  (opcode == 0x23 && u.f3() >= 4) ||
                  (opcode == 0x33 && funct7 != 0 &&
@@ -157,6 +199,10 @@ Core::Slot Core::execute(Slot u, Word a, Word b, bool& taken) {
         }
         if (u.word_op) u.result = sext(u.result, 32);
         break;
+#ifdef NPC_RV64M
+    case Op::Mul: u.result = product(a, b, u.f3(), u.word_op); break;
+    case Op::Div: u.result = quotient_or_remainder(a, b, u.f3(), u.word_op); break;
+#endif
     case Op::Lui: u.result = u.imm; break;
     case Op::Auipc: u.result = u.pc + u.imm; break;
     case Op::Jal: u.result = u.next; u.next = u.pc + u.imm; break;
@@ -474,29 +520,67 @@ void Core::tick() {
         n.lsu = Free;
     }
 
-    // Newest producer wins. A pending load blocks even if older WB matches.
+    // Each M unit has a reserved completion slot. Its arithmetic can
+    // finish even when the oldest slot cannot advance to the LSU.
+    const uint64_t now = stats.cycles + 1; // unaffected by CSR writes to mcycle
+    unsigned count = 0;
+    bool div_busy = false, csr_pending = false, control_pending = false;
+    for (const Slot& x : s.x) {
+        if (!x.valid) break;
+        ++count;
+        csr_pending |= x.csr_write;
+        control_pending |= x.control();
+        div_busy |= x.op == Op::Div && x.ready_at > now;
+        if (x.ready_at == now) {
+            if (x.op == Op::Mul) p.mul_done_pc = x.pc;
+            if (x.op == Op::Div) p.div_done_pc = x.pc;
+        }
+    }
+    // Newest producer wins, even if it is not ready and an older write
+    // to the same register is already available on the WB port.
     auto operand = [&](unsigned reg, bool used) -> Word {
         if (!used || !reg || !s.d.valid) return 0;
-        if (s.x.valid && s.x.write && s.x.rd() == reg) {
-            if (s.x.op != Op::Load && s.x.op != Op::Csr) return s.x.result;
+        for (unsigned i = count; i > 0; --i) {
+            const auto& x = s.x[i-1];
+            if (!x.write || x.rd() != reg) continue;
+            if (x.ready_at <= now && x.op != Op::Load && x.op != Op::Csr) return x.result;
             p.raw_stall = 1;
-        } else if (s.lsu != Free && !w.valid && w.write && w.rd() == reg) {
+            return 0;
+        }
+        if (s.lsu != Free && !w.valid && w.write && w.rd() == reg) {
             p.raw_stall = 1;
-        } else if (p.wen && p.rd == reg) return p.wdata;
-        else return regs.at(reg);
-        return 0;
+            return 0;
+        }
+        return p.wen && p.rd == reg ? p.wdata : regs.at(reg);
     };
     const Word a = operand(s.d.rs1(), s.d.use1);
     const Word b = operand(s.d.rs2(), s.d.use2);
+    const Slot& head = s.x.front();
     p.x_ready = s.lsu == Free && !w.valid;
-    p.x_valid = s.x.valid;
-    if (p.x_valid) p.x_pc = s.x.pc;
-    p.d_ready = (!s.x.valid || p.x_ready) && !p.raw_stall;
+    p.x_valid = head.valid && head.ready_at <= now;
+    if (p.x_valid) p.x_pc = head.pc;
+    const bool dequeue = p.x_valid && p.x_ready;
+    const bool full = count == s.x.size() && !dequeue;
+    p.ex_count = count;
+    p.full_stall = s.d.valid && full;
+    p.div_stall = s.d.valid && s.d.op == Op::Div && div_busy;
+    p.d_ready = !full && !p.raw_stall && !p.div_stall &&
+                !(rv64m && (trap || control_pending));
     p.d_valid = s.d.valid;
     if (p.d_valid) p.d_pc = s.d.pc;
     const bool issue = p.d_ready && p.d_valid;
     bool taken = false;
-    const Slot result = execute(s.d, a, b, taken);
+    Slot result = issue ? execute(s.d, a, b, taken) : Slot{};
+#ifdef NPC_RV64M
+    if (issue && (result.op == Op::Mul || result.op == Op::Div)) {
+        p.mul_issue = result.op == Op::Mul;
+        p.div_issue = result.op == Op::Div;
+        const auto timing = p.mul_issue ? muldiv::multiply :
+            muldiv::divide(a, b, result.word_op, !(result.f3() & 1));
+        p.m_latency = timing.latency;
+        result.ready_at = now + timing.latency;
+    }
+#endif
     const bool branch = issue && s.d.op == Op::Branch && (s.d.f3() & 6) != 2;
     const bool miss = branch && result.next != s.d.pred;
     const bool jump = issue && (s.d.op == Op::Jal || s.d.op == Op::Jalr);
@@ -505,19 +589,20 @@ void Core::tick() {
     p.f_valid = s.f.valid && !p.redirect;
     if (p.f_valid) p.f_pc = s.f.pc;
     const bool hazard = p.f_valid && (s.f.inst == 0x73 || s.f.op == Op::Mret) &&
-        ((s.d.valid && s.d.csr_write) || (s.x.valid && s.x.csr_write) || (w.valid && w.csr_write));
+        ((s.d.valid && s.d.csr_write) || csr_pending || (w.valid && w.csr_write));
     p.f_ready = !p.redirect && !s.trap_pending && (!s.d.valid || p.d_ready) &&
                 !hazard && !s.fence_pending;
 
-    if (p.x_valid && p.x_ready) {
-        n.w = s.x;
-        n.w.valid = !s.x.memory();
-        if (s.x.op == Op::Load) n.lsu = LoadAddr;
-        if (s.x.op == Op::Store) n.lsu = StoreReq;
-        n.x.valid = false;
+    if (dequeue) {
+        n.w = head;
+        n.w.valid = !head.memory();
+        if (head.op == Op::Load) n.lsu = LoadAddr;
+        if (head.op == Op::Store) n.lsu = StoreReq;
+        for (unsigned i = 1; i < count; ++i) n.x[i-1] = s.x[i];
+        n.x[--count].valid = false;
     }
-    if (trap) n.x.valid = false;
-    else if (issue) n.x = result;
+    if (trap) n.x = {};
+    else if (issue) n.x[count] = result;
     if (issue) n.d.valid = false;
     if (p.redirect) {
         n.d.valid = n.fence_pending = n.trap_pending = false;
@@ -542,6 +627,10 @@ void Core::tick() {
     stats.taken += branch && taken;
     stats.mispred += miss;
     stats.jumps += jump;
+    stats.multiplies += p.mul_issue;
+    stats.divides += p.div_issue;
+    stats.full_stalls += p.full_stall;
+    stats.div_stalls += p.div_stall;
     stats.raw += p.raw_stall;
     stats.decode_wait += p.d_valid && !p.d_ready;
     stats.redirects += p.redirect;

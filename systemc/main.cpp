@@ -19,7 +19,11 @@ constexpr Field fields[] = {
     FIELD(wen), FIELD(rd), FIELD(wdata), FIELD(ar), FIELD(araddr), FIELD(arlen), FIELD(arsize), FIELD(r), FIELD(rdata),
     FIELD(aw), FIELD(awaddr), FIELD(awsize), FIELD(w), FIELD(data), FIELD(mask),
     FIELD(bvalid), FIELD(bready), FIELD(b), FIELD(mstatus), FIELD(mtvec),
-    FIELD(mepc), FIELD(mcause), FIELD(mcycle), FIELD(mcycleh)
+    FIELD(mepc), FIELD(mcause), FIELD(mcycle), FIELD(mcycleh),
+#ifdef NPC_RV64M
+    FIELD(ex_count), FIELD(full_stall), FIELD(div_stall), FIELD(mul_issue),
+    FIELD(div_issue), FIELD(m_latency), FIELD(mul_done_pc), FIELD(div_done_pc),
+#endif
 };
 #undef FIELD
 
@@ -75,8 +79,11 @@ void report(const Core& cpu, const char* verdict) {
               << " loads=" << s.loads << " stores=" << s.stores << " branches=" << s.branches
               << " taken=" << s.taken << " mispred=" << s.mispred << " jumps=" << s.jumps
               << " redirects=" << s.redirects << " raw=" << s.raw << " decode_wait=" << s.decode_wait
-              << " hits=" << s.hits << " misses=" << s.misses << " dropped=" << s.dropped
-              << " a0=" << cpu.sample.regs[10] << '\n';
+              << " hits=" << s.hits << " misses=" << s.misses << " dropped=" << s.dropped;
+    if constexpr (rv64m)
+        std::cout << " mul=" << s.multiplies << " div_rem=" << s.divides
+                  << " full_stalls=" << s.full_stalls << " div_stalls=" << s.div_stalls;
+    std::cout << " a0=" << cpu.sample.regs[10] << '\n';
 }
 } // namespace
 
@@ -125,15 +132,16 @@ int sc_main(int argc, char** argv) try {
 #ifdef LOCKSTEP
     rtl_init(cfg, image);
 #endif
-    sc_clock clock("clock", 2, SC_NS);
+    const sc_time period(rv64m ? 1 : 2, SC_NS);
+    sc_clock clock("clock", period);
     sc_signal<bool> reset("reset", true);
     Core cpu("core", cfg, image);
     cpu.clk(clock);
     cpu.reset(reset);
-    sc_start(int(reset_edges) * 2, SC_NS);
+    sc_start(period * reset_edges);
     reset.write(false);
     for (uint64_t cycle = 1; cycle <= limit; ++cycle) {
-        sc_start(2, SC_NS);
+        sc_start(period);
         const Sample& p = cpu.sample;
         if (csv.is_open()) {
             csv << cycle;

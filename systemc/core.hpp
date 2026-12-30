@@ -17,13 +17,14 @@ public:
 
 private:
     enum class Op { Alu, Imm, Lui, Auipc, Jal, Jalr, Branch, Load, Store,
-                    Csr, Mret, FenceI, Trap, Nop };
+                    Mul, Div, Csr, Mret, FenceI, Trap, Nop };
     struct Slot {
         bool valid{}, write{}, csr_write{}, use1{}, use2{}, word_op{};
         Op op = Op::Nop;
         Beat inst{};
         Word pc{}, pred{}, imm{}, cause{};
         Word result{}, next{}, addr{}, a{}, b{};
+        uint64_t ready_at{}; // first bypass/transfer edge for a multi-cycle result
         unsigned rd() const { return (inst >> 7) & 31; }
         unsigned f3() const { return (inst >> 12) & 7; }
         unsigned rs1() const { return (inst >> 15) & 31; }
@@ -38,7 +39,10 @@ private:
     enum Cache { Lookup, Response, RefillAddr = 3, RefillData };
     struct State {
         // Pipeline registers at IF/ID, ID/EX, EX/LS and LS/WB.
-        Slot f, d, x, w;
+        Slot f, d, w;
+        // Reserve the destination at issue. Completed results can wait here
+        // while an older operation owns LS/WB. The RTL baselines have one slot.
+        std::array<Slot, rv64m ? 4 : 1> x{};
         Word fetch_pc = base, request = base, predicted{};
         Fetch fetch = Idle;
         bool stale{}, exception_pending{}, trap_pending{}, fence_pending{}, flush_done{};

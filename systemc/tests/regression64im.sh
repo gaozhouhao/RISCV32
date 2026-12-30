@@ -1,0 +1,32 @@
+#!/usr/bin/env bash
+set -euo pipefail
+export SYSTEMC_DISABLE_COPYRIGHT_MESSAGE=1
+suite=${ARCH_TEST_DIR:-../riscv-arch-test-am}/riscv-test-suite
+dir=build/arch64im
+mkdir -p "$dir"
+for op in mul mulh mulhsu mulhu mulw div divu rem remu divw divuw remw remuw; do
+    src="$suite/rv64i_m/M/src/$op-01.S"
+    bash tests/compile64.sh "$dir/$op" -march=rv64im_zicsr_zifencei -I"$suite/env" tests/start64.S "$src"
+    expected=$(grep -c "^TEST_RR_OP($op," "$src")
+    for mode in direct cache; do
+        flags=()
+        if [[ $mode == cache ]]; then flags=(--cache --latency 8 --split-store); fi
+        log="$dir/$op-$mode.log"
+        build/rv64imsc "$dir/$op.bin" --max 1500000 "${flags[@]}" > "$log" || {
+            cat "$log"; exit 1;
+        }
+        # A test compiled with its cases disabled could still reach good_trap.
+        awk -v n="$expected" -v op="$op" -v mode="$mode" '
+            /^PASS / {
+                for (i=2; i<=NF; i++) {
+                    split($i, kv, "=")
+                    fields[kv[1]]=kv[2]
+                }
+                seen=fields["mul"]+fields["div_rem"]
+            }
+            END {
+                if (!n || seen != n) exit 1
+                print "PASS",mode,op,seen
+            }' "$log"
+    done
+done

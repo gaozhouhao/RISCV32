@@ -14,6 +14,12 @@ using Word = uint32_t;
 #endif
 using Signed = std::make_signed_t<Word>;
 constexpr bool rv64 = sizeof(Word) == 8;
+#ifdef NPC_RV64M
+constexpr bool rv64m = true;
+static_assert(rv64);
+#else
+constexpr bool rv64m = false;
+#endif
 constexpr unsigned register_count = rv64 ? 32 : 16;
 constexpr Word base = 0x80000000;
 constexpr unsigned ram_bytes = 16 << 20;
@@ -36,6 +42,8 @@ struct Sample {
     Word x_valid{}, x_ready{}, x_pc{}, commit{}, pc{}, inst{}, npc{}, ebreak{}, mmio{};
     Word wen{}, rd{}, wdata{}, ar{}, araddr{}, arlen{}, arsize{}, r{}, rdata{};
     Word aw{}, awaddr{}, awsize{}, w{}, data{}, mask{}, bvalid{}, bready{}, b{};
+    Word ex_count{}, full_stall{}, div_stall{}, mul_issue{}, div_issue{}, m_latency{};
+    Word mul_done_pc{}, div_done_pc{};
     std::array<Word, register_count> regs{};
     Word mstatus{}, mtvec{}, mepc{}, mcause{}, mcycle{}, mcycleh{};
 };
@@ -43,6 +51,7 @@ struct Sample {
 struct Stats {
     uint64_t cycles{}, retired{}, loads{}, stores{}, branches{}, taken{}, mispred{}, jumps{};
     uint64_t raw{}, decode_wait{}, redirects{}, hits{}, misses{}, dropped{};
+    uint64_t multiplies{}, divides{}, full_stalls{}, div_stalls{};
 };
 
 // Little-endian flat image. Each simulator owns its own copy.

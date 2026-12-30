@@ -20,7 +20,9 @@ deps:
 	bash install-systemc.sh
 
 build/rv64sc build/npc64/Vcpu build/cache64/Vcpu: XLEN_FLAGS = -DNPC_RV64
-build/rv32sc build/rv64sc: $(SOURCES) $(HEADERS) Makefile
+build/rv64imsc: XLEN_FLAGS = -DNPC_RV64 -DNPC_RV64M
+build/rv64imsc: experiments/divider/muldiv_timing.hpp
+build/rv32sc build/rv64sc build/rv64imsc: $(SOURCES) $(HEADERS) Makefile
 	mkdir -p build
 	$(CXX) -std=c++17 $(CXXFLAGS) $(XLEN_FLAGS) -Wall -Wextra -Wpedantic $(SOURCES) $(SC_FLAGS) -o $@
 
@@ -47,3 +49,10 @@ check64: rv64
 	bash tests/check64.sh
 regression64: check64
 	bash tests/regression64.sh
+
+.PHONY: rv64im check64im regression64im
+rv64im: build/rv64imsc
+check64im: rv64im
+	bash tests/check64im.sh
+regression64im: check64im
+	bash tests/regression64im.sh
