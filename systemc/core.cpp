@@ -282,6 +282,28 @@ void Core::commit() {
     }
 }
 
+// Read acceptance is evaluated before write acceptance. A simultaneous
+// AR and complete AW/W pair therefore reserve the channel in that order.
+uint64_t Core::reserve_ram(State& n, Word addr, bool write, unsigned beats) {
+    const auto plan = n.port.reserve(cfg, addr, write, beats, stats.cycles + 1);
+    if (write) {
+        ++stats.mem_writes;
+        sample.mem_wr_delay = plan.delay;
+        sample.mem_wr_wait = plan.wait;
+        sample.mem_wr_row = plan.row;
+    } else {
+        ++stats.mem_reads;
+        sample.mem_rd_delay = plan.delay;
+        sample.mem_rd_wait = plan.wait;
+        sample.mem_rd_row = plan.row;
+    }
+    stats.mem_wait += plan.wait;
+    stats.row_hits += plan.row == MemoryPort::Hit;
+    stats.row_empty += plan.row == MemoryPort::Empty;
+    stats.row_conflicts += plan.row == MemoryPort::Conflict;
+    return plan.delay;
+}
+
 // Registered grant, then AR handshake, then one or four R beats. A
 // completion cannot grant the next reader on the same rising edge.
 void Core::advance_bus(State& n, bool ready) {
@@ -314,11 +336,13 @@ void Core::advance_bus(State& n, bool ready) {
         n.bus_addr = araddr;
         n.beat = 0;
         n.remaining = cfg.cache && !clint ? cfg.latency : 1;
+        if (rv64m && !clint)
+            n.remaining = reserve_ram(n, araddr, false, sample.arlen + 1);
         if (clint) {
             if (araddr != timer + 0x48 && araddr != timer + 0x4c)
                 throw std::runtime_error("unsupported CLINT read");
             n.read_data = araddr == timer + 0x48 ? Beat(stats.cycles) : Beat(stats.cycles >> 32);
-        } else if (!cfg.cache) {
+        } else if (!cfg.cache && !rv64m) {
             n.read_data = ram.read(araddr);
         }
         if (!instr) n.lsu = LoadData;
@@ -327,12 +351,15 @@ void Core::advance_bus(State& n, bool ready) {
     if (s.remaining > 1) --n.remaining;
     if (r) {
         sample.r = 1;
-        sample.rdata = cfg.cache && sram(s.bus_addr) ?
+        sample.rdata = (rv64m || cfg.cache) && sram(s.bus_addr) ?
             ram.read(s.bus_addr + 4 * s.beat) : s.read_data;
         if (last) {
             n.owner = None;
             n.remaining = 0;
-        } else ++n.beat;
+        } else {
+            ++n.beat;
+            n.remaining = cfg.beat_gap;
+        }
         if (s.owner == Data) {
             const bool ld = rv64 && s.w.f3() == 3;
             n.second_word = ld && !s.second_word;
@@ -363,7 +390,7 @@ void Core::advance_store(State& n) {
     // Keep address and data stable independently until each handshake.
     const Word addr = s.w.addr + (s.second_word ? 4 : 0);
     sample.bready = s.lsu == StoreResp;
-    sample.bvalid = s.bvalid;
+    sample.bvalid = s.bvalid || s.write_remaining == 1;
     sample.b = sample.bready && sample.bvalid;
     if (s.lsu == StoreReq && !s.aw_sent) {
         if (!sram(addr) && !serial(addr))
@@ -397,13 +424,21 @@ void Core::advance_store(State& n) {
         n.store_data = sample.data;
         n.store_mask = sample.mask;
     }
-    if (s.lsu == StoreReq && (rv64 ? n.aw_sent && n.w_sent : sample.aw && sample.w))
+    if (s.lsu == StoreReq && (rv64 ? n.aw_sent && n.w_sent : sample.aw && sample.w)) {
         n.lsu = StoreResp;
-    if (s.aw_sent && s.w_sent && !s.bvalid) {
+        if (rv64m && sram(addr)) n.write_remaining = reserve_ram(n, addr, true, 1);
+    }
+    if (s.write_remaining > 1) --n.write_remaining;
+    if (!s.write_remaining && s.aw_sent && s.w_sent && !s.bvalid) {
+        // Preserve the RTL reference and local UART response timing.
         if (!serial(addr)) ram.write(addr, s.store_data, s.store_mask);
         n.bvalid = true;
     }
     if (sample.b) {
+        if (s.write_remaining == 1) {
+            ram.write(addr, s.store_data, s.store_mask);
+            n.write_remaining = 0;
+        }
         if (serial(addr)) uart += char(s.store_data);
         n.bvalid = n.aw_sent = n.w_sent = false;
         n.second_word = rv64 && s.w.f3() == 3 && !s.second_word;
@@ -488,7 +523,10 @@ void Core::advance_im_fetch(State& n) {
     const bool fence = s.w.valid && s.w.op == Op::FenceI;
     const bool kill = sample.redirect || fence;
     sample.if_response = response;
-    if (response) sample.if_pc = s.request;
+    if (response) {
+        sample.if_pc = s.request;
+        sample.if_data = s.cache_data;
+    }
 
     // The shared bus still uses a registered grant. Even a killed read
     // must drain, and a blocked decoder cannot tie up the R channel.
@@ -519,6 +557,7 @@ void Core::advance_im_fetch(State& n) {
                 n.f.cause = (s.request & 3) ? 0 : 1;
             }
         }
+        sample.if_take = 1;
         n.cache = Lookup;
         n.fetch = Idle;
         n.stale = false;
@@ -536,6 +575,9 @@ void Core::advance_im_fetch(State& n) {
         return;
     }
     if (s.exception_pending || n.trap_pending || n.fence_pending) return;
+    // npc/vsrc/ICACHE.sv asserts ARREADY only in IDLE. Consuming
+    // the registered RESP does not open the request port until next edge.
+    if (cfg.ysyx_icache && response) return;
 
     // PC advances only on acceptance. A hit registers exactly one word;
     // the old response may advance to IF/ID on this same clock edge.

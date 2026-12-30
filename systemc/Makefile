@@ -52,7 +52,21 @@ regression64: check64
 
 .PHONY: rv64im check64im regression64im
 rv64im: build/rv64imsc
-check64im: rv64im
+check64im: rv64im check-memory
 	bash tests/check64im.sh
 regression64im: check64im
 	bash tests/regression64im.sh
+
+.PHONY: check-memory replay-icache
+check-memory: rv64im
+	python3 tests/check_memory.py
+
+build/icache-replay/Vicache_replay: tests/icache_replay.sv $(V)/AXI_IF.sv $(V)/ICACHE.sv $(V)/params.vh
+	mkdir -p $(@D)
+	verilator --binary -j 2 -UVERILATOR -Wno-WIDTHCONCAT --top-module icache_replay --Mdir $(@D) \
+	    -I$(V) $(V)/AXI_IF.sv $(V)/ICACHE.sv tests/icache_replay.sv
+
+replay-icache: check-memory build/icache-replay/Vicache_replay
+	for name in warm patch array rows; do \
+	    build/icache-replay/Vicache_replay +trace=build/memory/$$name.bus || exit 1; \
+	done

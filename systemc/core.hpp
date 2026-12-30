@@ -1,5 +1,6 @@
 #pragma once
 #include "model.hpp"
+#include "memory_timing.hpp"
 #include <systemc>
 
 namespace rv {
@@ -49,7 +50,9 @@ private:
         Fence fence = Open;
         Lsu lsu = Free;
         Client grant = None, owner = None;
-        unsigned remaining{}, beat{};
+        unsigned beat{};
+        uint64_t remaining{}, write_remaining{};
+        MemoryPort port;
         bool aw_sent{}, w_sent{}, bvalid{}, second_word{};
         Beat store_data{}, store_mask{};
         Word bus_addr{};
@@ -73,6 +76,7 @@ private:
     void train(const Slot& x, bool taken);
     Word csr_read(Word addr) const;
     void commit();
+    uint64_t reserve_ram(State& next, Word addr, bool write, unsigned beats);
     void advance_bus(State& next, bool response_ready);
     void advance_store(State& next);
     void advance_fetch(State& next, bool response_ready);

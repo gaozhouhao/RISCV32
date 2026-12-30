@@ -27,6 +27,10 @@ constexpr unsigned reset_edges = 31;
 
 struct Config {
     bool cache = false;
+    bool ysyx_icache = false;  // IDLE only accepts requests, RESP only responds
+    bool dram = false;         // serialize reads/writes and track open rows
+    unsigned write_latency = 2, beat_gap = 1;
+    unsigned activate = 20, precharge = 20, turnaround = 2;
     bool split_store = false;  // accept AW one edge before W (external RAM)
     unsigned latency = 1;       // AR to first R, external RAM only
     unsigned lines = 4;         // 16 bytes/line
@@ -43,6 +47,9 @@ struct Sample {
     Word wen{}, rd{}, wdata{}, ar{}, araddr{}, arlen{}, arsize{}, r{}, rdata{};
     Word aw{}, awaddr{}, awsize{}, w{}, data{}, mask{}, bvalid{}, bready{}, b{};
     Word if_accept{}, if_hit{}, if_miss{}, if_response{}, if_pc{}, if_drop{};
+    Word if_data{}, if_take{};
+    Word mem_rd_delay{}, mem_rd_wait{}, mem_rd_row{};
+    Word mem_wr_delay{}, mem_wr_wait{}, mem_wr_row{};
     Word ex_count{}, full_stall{}, div_stall{}, mul_issue{}, div_issue{}, m_latency{};
     Word mul_done_pc{}, div_done_pc{};
     std::array<Word, register_count> regs{};
@@ -52,6 +59,8 @@ struct Sample {
 struct Stats {
     uint64_t cycles{}, retired{}, loads{}, stores{}, branches{}, taken{}, mispred{}, jumps{};
     uint64_t raw{}, decode_wait{}, redirects{}, hits{}, misses{}, dropped{};
+    uint64_t mem_reads{}, mem_writes{}, mem_wait{};
+    uint64_t row_hits{}, row_empty{}, row_conflicts{};
     uint64_t multiplies{}, divides{}, full_stalls{}, div_stalls{};
 };
 

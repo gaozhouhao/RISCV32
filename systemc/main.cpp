@@ -22,6 +22,9 @@ constexpr Field fields[] = {
     FIELD(mepc), FIELD(mcause), FIELD(mcycle), FIELD(mcycleh),
 #ifdef NPC_RV64M
     FIELD(if_accept), FIELD(if_hit), FIELD(if_miss), FIELD(if_response), FIELD(if_pc), FIELD(if_drop),
+    FIELD(if_data), FIELD(if_take),
+    FIELD(mem_rd_delay), FIELD(mem_rd_wait), FIELD(mem_rd_row),
+    FIELD(mem_wr_delay), FIELD(mem_wr_wait), FIELD(mem_wr_row),
     FIELD(ex_count), FIELD(full_stall), FIELD(div_stall), FIELD(mul_issue),
     FIELD(div_issue), FIELD(m_latency), FIELD(mul_done_pc), FIELD(div_done_pc),
 #endif
@@ -83,7 +86,10 @@ void report(const Core& cpu, const char* verdict) {
               << " hits=" << s.hits << " misses=" << s.misses << " dropped=" << s.dropped;
     if constexpr (rv64m)
         std::cout << " mul=" << s.multiplies << " div_rem=" << s.divides
-                  << " full_stalls=" << s.full_stalls << " div_stalls=" << s.div_stalls;
+                  << " full_stalls=" << s.full_stalls << " div_stalls=" << s.div_stalls
+                  << " mem_reads=" << s.mem_reads << " mem_writes=" << s.mem_writes
+                  << " mem_wait=" << s.mem_wait << " row_hits=" << s.row_hits
+                  << " row_empty=" << s.row_empty << " row_conflicts=" << s.row_conflicts;
     std::cout << " a0=" << cpu.sample.regs[10] << '\n';
 }
 } // namespace
@@ -96,22 +102,58 @@ int sc_main(int argc, char** argv) try {
     cfg.cache = true;
 #endif
     unsigned limit = 10000000;
+    bool read_set = false, write_set = false, row_options = false;
     std::string path, trace;
     for (int i = 1; i < argc; ++i) {
         std::string key = argv[i];
         if (key == "--cache") cfg.cache = true;
         else if (key == "--split-store") cfg.split_store = true;
-        else if (key == "--latency" && i + 1 < argc) cfg.latency = number(argv[++i]);
-        else if (key == "--lines" && i + 1 < argc) cfg.lines = number(argv[++i]);
+        else if (rv64m && key == "--ysyx-icache") cfg.cache = cfg.ysyx_icache = true;
+        else if (rv64m && key == "--memory" && i + 1 < argc) {
+            std::string mode = argv[++i];
+            if (mode != "dram" && mode != "fixed")
+                throw std::runtime_error("--memory expects fixed or dram");
+            cfg.dram = mode == "dram";
+        } else if (key == "--latency" && i + 1 < argc) {
+            cfg.latency = number(argv[++i]);
+            read_set = true;
+        } else if (rv64m && key == "--write-latency" && i + 1 < argc) {
+            cfg.write_latency = number(argv[++i]);
+            write_set = true;
+        } else if (rv64m && key == "--beat-gap" && i + 1 < argc) {
+            cfg.beat_gap = number(argv[++i]);
+        } else if (rv64m && (key == "--activate" || key == "--precharge" ||
+                             key == "--turnaround") && i + 1 < argc) {
+            const unsigned cycles = number(argv[++i]);
+            row_options = true;
+            if (key == "--activate") cfg.activate = cycles;
+            if (key == "--precharge") cfg.precharge = cycles;
+            if (key == "--turnaround") cfg.turnaround = cycles;
+        } else if (key == "--lines" && i + 1 < argc) cfg.lines = number(argv[++i]);
         else if (key == "--bp" && i + 1 < argc) cfg.predictors = number(argv[++i]);
         else if (key == "--max" && i + 1 < argc) limit = number(argv[++i]);
         else if (key == "--trace" && i + 1 < argc) trace = argv[++i];
         else if (key[0] != '-' && path.empty()) path = key;
         else throw std::runtime_error("unknown or incomplete argument: " + key);
     }
-    if (path.empty() || !limit || !cfg.lines || !cfg.latency ||
-        (!cfg.cache && (cfg.split_store || cfg.latency != 1 || cfg.lines != 4)))
-        throw std::runtime_error("usage: IMAGE.bin [--cache --latency N --lines N --split-store] [--bp N] [--max N] [--trace FILE]");
+    if (cfg.dram) {
+        if (!read_set) cfg.latency = 40;
+        if (!write_set) cfg.write_latency = 40;
+    }
+    if (row_options && !cfg.dram)
+        throw std::runtime_error("row timing options require --memory dram");
+    if (cfg.ysyx_icache && cfg.lines != 4)
+        throw std::runtime_error("--ysyx-icache uses exactly 4 lines");
+    if (!cfg.latency || !cfg.write_latency || !cfg.beat_gap)
+        throw std::runtime_error("read/write latency and beat gap must be positive");
+    if (path.empty() || !limit || !cfg.lines ||
+        (!cfg.cache && (cfg.lines != 4 || cfg.beat_gap != 1 ||
+                        (!rv64m && (cfg.split_store || cfg.latency != 1)))))
+        throw std::runtime_error(rv64m ?
+            "usage: IMAGE.bin [--cache | --ysyx-icache] [--lines N] [--memory fixed|dram] "
+            "[--latency N] [--write-latency N] [--beat-gap N] [--split-store] "
+            "[--activate N --precharge N --turnaround N] [--bp N] [--max N] [--trace FILE]" :
+            "usage: IMAGE.bin [--cache --latency N --lines N --split-store] [--bp N] [--max N] [--trace FILE]");
 #ifdef LOCKSTEP
     if (cfg.predictors != 32 || cfg.lines != 4)
         throw std::runtime_error("lockstep requires 32 predictors and 4 cache lines");

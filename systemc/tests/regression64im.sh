@@ -8,9 +8,10 @@ for op in mul mulh mulhsu mulhu mulw div divu rem remu divw divuw remw remuw; do
     src="$suite/rv64i_m/M/src/$op-01.S"
     bash tests/compile64.sh "$dir/$op" -march=rv64im_zicsr_zifencei -I"$suite/env" tests/start64.S "$src"
     expected=$(grep -c "^TEST_RR_OP($op," "$src")
-    for mode in direct cache; do
+    for mode in direct cache ysyx-dram; do
         flags=()
         if [[ $mode == cache ]]; then flags=(--cache --latency 8 --split-store); fi
+        if [[ $mode == ysyx-dram ]]; then flags=(--ysyx-icache --memory dram --split-store); fi
         log="$dir/$op-$mode.log"
         build/rv64imsc "$dir/$op.bin" --max 1500000 "${flags[@]}" > "$log" || {
             cat "$log"; exit 1;

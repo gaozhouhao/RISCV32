@@ -7,3 +7,5 @@
 !*.S
 !.gitignore
 build/
+
+!tests/icache_replay.sv
