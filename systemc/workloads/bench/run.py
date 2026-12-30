@@ -1,0 +1,110 @@
+"""Run the same binaries with one parameter changed per column."""
+import argparse
+import bz2
+import csv
+import hashlib
+import os
+import subprocess
+from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
+
+from build import OUT, build
+from report import write_report
+
+BASE = dict(lines=2048, bp=32, latency=40, dc_latency=8, dcache_mib=4)
+CASES = {
+    "base": {},
+    "dc4": dict(dc_latency=4),
+    "bp512": dict(bp=512),
+    "ic64": dict(lines=4096),
+    "read20": dict(latency=20),
+    "dc1m": dict(dcache_mib=1),
+}
+PROGRAMS = ("bzip2", "sjeng", "glpk", "lua", "x264")
+ISSUE = ("issue", "refill", "front", "branch_recovery", "jump_recovery",
+         "queue_mem", "queue_ex", "load_raw", "md_raw", "div_busy", "other")
+
+
+def values(line):
+    return dict(item.split("=") for item in line.decode().split()[1:])
+
+
+def measure(task):
+    name, variant = task
+    path = OUT / name
+    config = {**BASE, **CASES[variant]}
+    args = ["build/rv64imsc", path/"run.bin", "--roi", "--cache", "--memory", "dram",
+            "--ram-mib", "64", "--max", "500000000"]
+    for key, value in config.items():
+        args += ["--"+key.replace("_", "-"), str(value)]
+    raw = subprocess.check_output(args)
+    region, _, rest = raw.partition(b"\n")
+    uart, _, verdict = rest.removesuffix(b"\n").rpartition(b"\n")
+    if not region.startswith(b"ROI ") or not verdict.startswith(b"PASS "):
+        raise ValueError(f"{task} invalid simulator output")
+    if name == "bzip2":
+        payload = (path/"inp.in").read_bytes()
+        compressed = bz2.compress(payload, compresslevel=1)
+        expected = b"".join(b"\xff\x01"+bytes([c]) for c in compressed)
+        expected += f"bzip2 {len(payload)} -> {len(compressed)} -> {len(payload)}\n".encode()
+    else:
+        expected = (path/"expected").read_bytes()
+    if uart != expected:
+        raise ValueError(f"{task} output mismatch against native execution")
+    s = {k: int(v) for k, v in values(region).items()}
+    cycles, count = s["cycles"], s["retired"]
+    if (sum(s[k] for k in ISSUE) != cycles or s["dc_busy"] + s["lsu_other"] + count > cycles
+            or s["dc_lookup"] != config["dc_latency"] * (s["dc_hits"] + s["dc_misses"])
+            or s["dc_hits"] + s["dc_misses"] != s["loads"] + s["stores"]):
+        raise ValueError(f"{task} interval accounting mismatch")
+    full = values(verdict)
+    ipc = count/cycles
+    print(f"{name:6s} {variant:6s} {count:9d} inst {cycles:9d} cycles {ipc:.5f} IPC OK", flush=True)
+    return dict(program=name, variant=variant, ipc=f"{ipc:.7f}", **s,
+                i_mpki=f"{1000*s['misses']/count:.4f}", d_mpki=f"{1000*s['dc_misses']/count:.4f}",
+                branch_mpki=f"{1000*s['mispred']/count:.4f}",
+                full_cycles=full["cycles"], full_retired=full["retired"], full_ipc=full["IPC"],
+                **config, binary_sha256=hashlib.sha256((path/"run.bin").read_bytes()).hexdigest())
+
+
+def save(path, rows):
+    with path.open("w", newline="") as f:
+        table = csv.DictWriter(f, fieldnames=rows[0].keys())
+        table.writeheader()
+        table.writerows(rows)
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--jobs", type=int, default=3)
+    parser.add_argument("--base-only", action="store_true")
+    parser.add_argument("--reuse-images", action="store_true")
+    args = parser.parse_args()
+    os.chdir(Path(__file__).resolve().parents[2])
+    os.environ["SYSTEMC_DISABLE_COPYRIGHT_MESSAGE"] = "1"
+    if not args.reuse_images:
+        subprocess.run(["bash", "workloads/deps.sh", "bzip2"], check=True)
+        for name in PROGRAMS:
+            build(name)
+    cases = ["base"] if args.base_only else list(CASES)
+    tasks = [(name, variant) for variant in cases for name in PROGRAMS]
+    with ThreadPoolExecutor(max_workers=args.jobs) as pool:
+        rows = list(pool.map(measure, tasks))
+    comparison = []
+    for name in PROGRAMS:
+        subset = [r for r in rows if r["program"] == name]
+        base = subset[0]
+        for key in ("binary_sha256", "retired", "loads", "stores", "full_retired"):
+            if len({r[key] for r in subset}) != 1:
+                raise ValueError(f"{name} inconsistent {key}")
+        gain = {r["variant"]+"_pct": round(100*(base["cycles"]/r["cycles"]-1), 3)
+                for r in subset[1:]}
+        comparison.append(dict(program=name, ipc=base["ipc"], **gain))
+    save(OUT / ("base.csv" if args.base_only else "runs.csv"), rows)
+    if not args.base_only:
+        save(OUT / "speedup.csv", comparison)
+        write_report()
+
+
+if __name__ == "__main__":
+    main()

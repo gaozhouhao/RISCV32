@@ -1,5 +1,7 @@
 # RV64IM 裸机工作负载
 
+用 `make bench-int` 运行五个开源整数负载的 IPC 和瓶颈对照。详见 [逐周期测量与单变量实验](INTBENCH.md)。
+
 ## 快速运行
 
 从仓库根目录进入 `systemc/`。当前云环境的新终端先用 `source /workspace/.riscv32/env.sh` 加载 SystemC 与已有工具路径。

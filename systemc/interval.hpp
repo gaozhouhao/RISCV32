@@ -1,0 +1,91 @@
+#pragma once
+#include "model.hpp"
+#include <iostream>
+#include <stdexcept>
+
+namespace rv {
+// Passive monitor of a single interval between retired SLTI x0,x0,hint
+// markers. Keep the simulator's global cycle counter and all timing intact.
+class Interval {
+    static constexpr Beat start = 0x6a102013, stop = 0x6a202013;
+    bool active{}, complete{}, recovering{};
+    Stats first{}, last{};
+    uint64_t issue{}, refill{}, redirect{}, front{};
+    uint64_t queue_mem{}, queue_ex{}, load_raw{}, md_raw{}, div_busy{}, other{};
+    uint64_t dc_lookup{}, dc_extra{}, lsu_other{}, branch_recovery{}, jump_recovery{};
+    bool recovering_jump{};
+public:
+    void observe(const Sample& p, const Stats& s) {
+        if (p.commit && p.inst == start) {
+            if (active || complete) throw std::runtime_error("duplicate interval start");
+            active = true;
+            first = last = s;
+            return;
+        }
+        if (p.commit && p.inst == stop) {
+            if (!active) throw std::runtime_error("interval stop before start");
+            complete = true;
+            active = false;
+            return;
+        }
+        if (!active) return;
+        // One issue slot per cycle. Prioritize an actual issue, then
+        // an occupied decoder (full before RAW), then frontend starvation.
+        if (p.d_valid) {
+            recovering = false;
+            if (p.d_ready) ++issue;
+            else if (p.full_stall) {
+                if (p.lsu_busy) ++queue_mem;
+                else ++queue_ex;
+            } else if (p.raw_load) ++load_raw;
+            else if (p.raw_md) ++md_raw;
+            else if (p.div_stall) ++div_busy;
+            else ++other;
+        } else if (p.ic_refill) ++refill;
+        else if (recovering) {
+            ++redirect;
+            if (recovering_jump) ++jump_recovery;
+            else ++branch_recovery;
+        } else ++front;
+        if (p.redirect && p.d_valid && p.d_ready) {
+            recovering = true;
+            recovering_jump = s.jumps != last.jumps;
+        }
+        // Independent retirement-side partition. Never add these counts
+        // to the issue-side categories.
+        if (p.lsu_busy) {
+            if (p.commit) throw std::logic_error("retired while LSU blocked");
+            if (s.dc_busy == last.dc_busy) ++lsu_other;
+            else if (p.dc_lookup) ++dc_lookup;
+            else ++dc_extra;
+        }
+        last = s;
+    }
+
+    void report(std::ostream& out) const {
+        if (!complete || last.cycles <= first.cycles)
+            throw std::runtime_error("no complete, nonempty measurement interval");
+        const auto cycles = last.cycles - first.cycles;
+        if (issue + refill + redirect + front + queue_mem + queue_ex + load_raw +
+            md_raw + div_busy + other != cycles || dc_lookup + dc_extra != last.dc_busy - first.dc_busy)
+            throw std::logic_error("interval accounting mismatch");
+        out << "ROI";
+#define DELTA(x) out << " " #x "=" << (last.x - first.x)
+        DELTA(cycles); DELTA(retired); DELTA(loads); DELTA(stores);
+        DELTA(branches); DELTA(mispred); DELTA(jumps); DELTA(redirects);
+        DELTA(hits); DELTA(misses); DELTA(dropped); DELTA(dc_hits); DELTA(dc_misses);
+        DELTA(dc_refills); DELTA(dc_writebacks); DELTA(dc_busy); DELTA(mem_reads);
+        DELTA(mem_writes); DELTA(mem_wait); DELTA(row_hits); DELTA(row_empty);
+        DELTA(row_conflicts); DELTA(multiplies); DELTA(divides); DELTA(raw);
+        DELTA(full_stalls); DELTA(div_stalls); DELTA(decode_wait);
+#undef DELTA
+#define VALUE(x) out << " " #x "=" << x
+        VALUE(issue); VALUE(refill); VALUE(front); VALUE(branch_recovery);
+        VALUE(jump_recovery); VALUE(queue_mem); VALUE(queue_ex); VALUE(load_raw);
+        VALUE(md_raw); VALUE(div_busy); VALUE(other); VALUE(dc_lookup);
+        VALUE(dc_extra); VALUE(lsu_other);
+#undef VALUE
+        out << '\n';
+    }
+};
+} // namespace rv

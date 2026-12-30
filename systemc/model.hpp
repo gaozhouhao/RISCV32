@@ -48,6 +48,8 @@ struct Sample {
     Word wen{}, rd{}, wdata{}, ar{}, araddr{}, arlen{}, arsize{}, r{}, rdata{};
     Word aw{}, awaddr{}, awsize{}, w{}, data{}, mask{}, bvalid{}, bready{}, b{};
     Word if_accept{}, if_hit{}, if_miss{}, if_response{}, if_pc{}, if_drop{};
+    // Passive interval observations. No feedback to execution.
+    bool raw_load{}, raw_md{}, lsu_busy{}, dc_lookup{}, ic_refill{};
     Word dc_access{}, dc_addr{}, dc_hit{}, dc_miss{}, dc_done{}, dc_wb{}, dc_refill{};
     Word awlen{}, wlast{};
     Word if_data{}, if_take{};

@@ -1,4 +1,5 @@
 #include "core.hpp"
+#include "interval.hpp"
 #include <charconv>
 #include <filesystem>
 #include <fstream>
@@ -107,6 +108,8 @@ int sc_main(int argc, char** argv) try {
     cfg.cache = true;
 #endif
     uint64_t limit = 10000000;
+    bool roi = false;
+    Interval monitor;
     bool read_set = false, write_set = false, row_options = false;
     std::string path, trace;
     for (int i = 1; i < argc; ++i) {
@@ -114,6 +117,7 @@ int sc_main(int argc, char** argv) try {
         if (key == "--cache") cfg.cache = true;
         else if (key == "--split-store") cfg.split_store = true;
         else if (rv64m && key == "--ysyx-icache") cfg.cache = cfg.ysyx_icache = true;
+        else if (rv64m && key == "--roi") roi = true;
         else if (rv64m && key == "--dcache") cfg.dcache_mib = 4;
         else if (rv64m && key == "--dcache-mib" && i + 1 < argc) cfg.dcache_mib = number(argv[++i]);
         else if (rv64m && key == "--dc-latency" && i + 1 < argc) cfg.dc_latency = number(argv[++i]);
@@ -166,7 +170,7 @@ int sc_main(int argc, char** argv) try {
                         (!rv64m && (cfg.split_store || cfg.latency != 1)))))
         throw std::runtime_error(rv64m ?
             "usage: IMAGE.bin [--cache | --ysyx-icache] [--lines N] [--memory fixed|dram] "
-            "[--dcache | --dcache-mib N] [--dc-latency N] [--ram-mib N] "
+            "[--dcache | --dcache-mib N] [--dc-latency N] [--ram-mib N] [--roi] "
             "[--latency N] [--write-latency N] [--beat-gap N] [--split-store] "
             "[--activate N --precharge N --turnaround N] [--bp N] [--max N] [--trace FILE]" :
             "usage: IMAGE.bin [--cache --latency N --lines N --split-store] [--bp N] [--max N] [--trace FILE]");
@@ -202,6 +206,7 @@ int sc_main(int argc, char** argv) try {
     for (uint64_t cycle = 1; cycle <= limit; ++cycle) {
         sc_start(period);
         const Sample& p = cpu.sample;
+        if (roi) monitor.observe(p, cpu.stats);
         if (csv.is_open()) {
             csv << cycle;
             for (auto field : fields) csv << ',' << p.*field.ptr;
@@ -217,6 +222,7 @@ int sc_main(int argc, char** argv) try {
 #ifdef LOCKSTEP
             rtl_finish();
 #endif
+            if (roi && !p.regs[10]) monitor.report(std::cout);
             report(cpu, p.regs[10] ? "BAD_TRAP" : "PASS");
             return p.regs[10] ? 1 : 0;
         }

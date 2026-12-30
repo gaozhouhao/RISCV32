@@ -1,5 +1,7 @@
 # RV64IM、RV64I 与 RV32E 逐周期仿真
 
+用 `make bench-int` 运行五个开源整数负载的 IPC 和瓶颈对照。详见 [逐周期测量与单变量实验](INTBENCH.md)。
+
 `arch-explore` 分支在同一套 [RTL](../npc/vsrc/ysyx_25120302.v) 和 [SystemC](core.cpp) 源码上提供两种编译配置。默认保留 `0b68e92` 的 RV32E 基线。选择 RV64I 时，Makefile 同时为 Verilator 和 C++ 定义 `NPC_RV64`。沿用顺序流水线、前递、停顿、32 项分支预测表和 4 行指令缓存，每行 16 B。另提供仅用于 SystemC 的 RV64IM 探索配置。
 
 | 配置 | 通用寄存器 | 独立 SystemC | 直连 RTL 对照 | I-cache RTL 对照 |

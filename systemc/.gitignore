@@ -11,3 +11,6 @@ build/
 !tests/icache_replay.sv
 !workloads/*.c
 !workloads/*.ld
+
+!workloads/bench/*.c
+!workloads/bench/*.h

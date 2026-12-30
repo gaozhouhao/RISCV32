@@ -765,6 +765,11 @@ void Core::tick() {
     p.owner = s.owner;
     p.cache_state = s.cache;
     p.lsu_state = s.lsu;
+    if constexpr (rv64m) {
+        p.lsu_busy = s.lsu != Free && s.lsu != Complete;
+        p.dc_lookup = s.lsu == DCProbe && !s.dc_retry;
+        p.ic_refill = s.cache == RefillAddr || s.cache == RefillData;
+    }
     p.second_word = s.second_word;
     const auto& w = s.w;
     const bool trap = w.valid && w.control();
@@ -809,10 +814,13 @@ void Core::tick() {
             if (!x.write || x.rd() != reg) continue;
             if (x.ready_at <= now && x.op != Op::Load && x.op != Op::Csr) return x.result;
             p.raw_stall = 1;
+            p.raw_load |= x.op == Op::Load;
+            p.raw_md |= x.op == Op::Mul || x.op == Op::Div;
             return 0;
         }
         if (s.lsu != Free && !w.valid && w.write && w.rd() == reg) {
             p.raw_stall = 1;
+            p.raw_load |= w.op == Op::Load;
             return 0;
         }
         return p.wen && p.rd == reg ? p.wdata : regs.at(reg);
