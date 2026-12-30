@@ -26,6 +26,8 @@ RV64IM 可用 `--gshare --ghr 12 --pht 8192` 试验独立的方向表。`make ch
 
 `make bench-loop` 测试循环预测和单端口训练，`make check-loop` 逐拍检查退出与恢复。参见[循环预测结果](LOOP.md)和 [Nangate45 反馈路径时序](experiments/tage/README.md)。
 
+`make bench-banks` 比较 4 KiB 两拍 TAGE 的多 Bank 单端口 SRAM、训练写缓冲与冗余写消除。`make check-banks` 检查每拍端口、合并、转发和提交。参见[配置与 IPC 实测](BANKS.md)。
+
 ## RV64IM 执行单元
 
 ```bash
@@ -147,6 +149,11 @@ build/rv32sc build/cache/pipeline.bin --cache --latency 8
 | `--bp-late` | 搭配上述任一多表预测器，第一拍用基础表，第二拍纠正。默认一拍 |
 | `--loop N` | 仅 TAGE。增加 N 项向后条件分支循环表，取 1 至 256 的 2 的幂 |
 | `--bp-1rw` | 仅 TAGE。训练占用一个方向表查询时隙，默认训练与查询可并行 |
+| `--bp-banks B` | TAGE 每表 B 个独立单端口 Bank，B 为 1 至 16 的 2 的幂。按表项低位交织，与 `--bp-1rw` 互斥 |
+| `--bp-wbuf D` | 分 Bank 模式下每表共享 D 项训练写缓冲，范围 0 至 8，默认 0。同址合并，读命中转发 |
+| `--bp-no-elide` | 分 Bank 模式下禁用内容不变的写消除，保留缓冲内同址合并 |
+| `--bp-row-banks` | 分 Bank 模式下改为按 SRAM 行号低位交织 |
+| `--bp-xor-banks` | 把表项索引的最低两组 log₂(B) 位异或后选择 Bank，与按行交织互斥 |
 | `--split-store` | 外部 RAM 先接收 AW，下一拍接收 W，RV32E 可复现写通道死锁，RV64 验证分拍完成 |
 | `--max N` | 最大执行周期，默认 10000000 |
 | `--trace FILE` | 将逐拍信号写入 CSV，会覆盖同名文件 |

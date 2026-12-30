@@ -1,0 +1,94 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>TAGE 训练端口 · RV64IM</title>
+<style>
+*{box-sizing:border-box}body{margin:0;background:#f4f6f7;color:#182f3a;font:15px/1.6 system-ui,sans-serif;font-variant-numeric:tabular-nums}
+main{max-width:1050px;margin:auto;padding:28px 18px}h1,h2,p{margin:0 0 10px}h1{font-size:clamp(24px,4vw,33px)}h2{font-size:19px}
+small,p{color:#49616b}header small{color:#006759;font-weight:700;letter-spacing:1.6px}
+section{margin-top:16px;background:white;border:1px solid #dce4e6;border-radius:13px;padding:17px}
+nav,.flex{display:flex;flex-wrap:wrap;align-items:center;gap:12px 24px}
+button,select{color:inherit;font:inherit;cursor:pointer;border-radius:6px;border:1px solid #cad6da;padding:5px 9px;background:white}
+.grid{display:grid;gap:9px;grid-template-columns:repeat(auto-fit,minmax(145px,1fr));margin-bottom:12px}
+.grid div{padding:9px 12px;background:#edf4f4;border-radius:6px}
+strong{display:block;font-size:20px}.scroll{overflow:auto}table{border-spacing:4px;min-width:630px;width:100%;text-align:right;font-size:14px}
+th,td{white-space:nowrap;padding:5px 10px}th{color:#455c66;font-weight:600}th:first-child,td:first-child{text-align:left}
+#matrix td{padding:0}#matrix button{width:100%;padding:12px 5px;font-weight:600;border:2px solid transparent}
+#matrix [aria-pressed=true]{border-color:#00353e;box-shadow:inset 0 0 0 2px white}
+#compare tr:nth-child(even){background:#f3f7f8}#compare tr.mark{background:#d2efe5}
+#detail{margin-top:15px}code{display:block;background:#153443;color:#e7faf7;border-radius:6px;padding:9px 12px;overflow:auto}
+@media(max-width:640px){main{padding:16px 8px}section{padding:12px}#matrix{min-width:515px;font-size:12px}th,td{padding:4px}}
+</style>
+<main>
+<header><small>RV64IM　/　SYSTEMC　/　方向预测</small>
+<h1>单端口 SRAM 能接近 1R1W 吗？</h1>
+<p>4 KiB 两拍 TAGE · 512 项 BTB · JAL 开启 · JALR 不预测 · 循环表关闭</p></header>
+<section>
+<nav><label>程序　<select id="program"></select></label><label>指标　<select id="metric"></select></label></nav>
+<p id="base"></p>
+<div class="scroll"><table id="matrix"></table></div>
+<small>每表独立分 Bank，每表共享一个 D 项写缓冲。按表项交织，开启冗余写消除。颜色始终表示相对 1R1W 的 IPC 损失，绿色为零，橙色越深损失越大（对数刻度）。点击格子查看细节。</small>
+<h2 id="detail"></h2>
+<div class="grid" id="stats"></div>
+<code id="flags"></code>
+</section>
+<section>
+<h2>对照实验</h2>
+<p>比较写消除和 Bank 映射方式。按行交织时，同一 SRAM 行中的表项仍在同一 Bank。异或交织使用相邻两组索引位的异或值。</p>
+<div class="scroll"><table id="compare"></table></div>
+</section>
+<section>
+<h2>如何读这些数据</h2>
+<p>合计 IPC 为五个程序测量区间的总提交指令数除以总周期数。另有 8 B 步长压力测试，连续 32 条分支跳过相邻指令，按三轮跳转、一轮顺序执行的模式循环。该测试单独统计整个程序，不计入合计。IPC 损失 = 100% × (1 − 本组 IPC / 1R1W IPC)。端口冲突按周期计，每拍最多记一次。只有写入无法合并、缓冲无空间且前端本来可以接受请求时，才记端口停取指。其他停顿可掩盖其部分代价。</p>
+<p>写入与转发按表项计。每拍每表最多写一个表项，同一 Bank 不能同时读写。合并覆盖缓冲内同地址的旧值。写入守恒关系为期初待写 + 候选写 = 消除 + 合并 + 实写 + 期末待写。</p>
+<small>五个开源整数负载，非 SPEC CPU2006。结果只比较固定时钟频率下的 IPC，未验证 SRAM 宏、写掩码、转发和仲裁的物理时序。</small>
+</section>
+</main>
+<script>
+const data=__DATA__;
+const el=id=>document.getElementById(id);
+const metrics={ipc_loss_pct:'IPC 损失',ipc:'IPC',extra_cycles:'多用周期',bp_port_stalls:'端口停取指（拍）',bp_conflicts:'冲突（拍）',bp_physical:'实际写入',bp_elided:'消除写入',bp_merged:'同址合并',bp_forwarded:'缓冲转发',mispred:'条件分支误预测'};
+const n=v=>v.toLocaleString('en-US'), pct=v=>v===0?'0%':v.toFixed(6)+'%';
+const fmt=(r,k)=>k==='ipc'?r.ipc.toFixed(8):k==='ipc_loss_pct'?pct(r[k]):n(r[k]);
+const rows=()=>data[el('program').value];
+let selected='entry_b2_d2_e1';
+function draw(){
+  const group=rows(), base=group[0], key=el('metric').value;
+  el('base').textContent=`1R1W 基线　${n(base.retired)} 条指令 / ${n(base.cycles)} 拍　IPC ${base.ipc.toFixed(8)}`;
+  let html='<thead><tr><th>每表 Bank</th>'+[0,1,2,4,8].map(d=>`<th>D = ${d}</th>`).join('')+'</tr></thead><tbody>';
+  for(const b of [1,2,4,8]){
+    html+=`<tr><th>${b}</th>`;
+    for(const d of [0,1,2,4,8]){
+      const r=group.find(x=>x.variant===`entry_b${b}_d${d}_e1`);
+      const color=r.ipc_loss_pct<=0?'#d2efe5':`hsl(32,90%,${94-3.6*Math.min(9,Math.log10(1+1e7*r.ipc_loss_pct))}%)`;
+      html+=`<td><button data-id="${r.variant}" aria-label="${b} Bank，深度 ${d}，${metrics[key]} ${fmt(r,key)}" aria-pressed="${r.variant===selected}" style="background:${color}">${fmt(r,key)}</button></td>`;
+    }
+    html+='</tr>';
+  }
+  el('matrix').innerHTML=html+'</tbody>';
+  const r=group.find(x=>x.variant===selected);
+  el('detail').textContent=`${r.banks} Bank · 每表 ${r.depth} 项缓冲 · 条件分支准确率 ${r.accuracy_pct.toFixed(4)}%`;
+  const items={ipc:'IPC',ipc_loss_pct:'IPC 损失',extra_cycles:'多用周期',bp_conflicts:'冲突（拍）',bp_port_stalls:'停取指（拍）',bp_forwarded:'缓冲转发',bp_candidates:'候选写入',bp_elided:'消除写入',bp_merged:'合并写入',bp_physical:'实际写入',bp_start_pending:'期初待写',bp_pending:'期末待写'};
+  el('stats').innerHTML=Object.entries(items).map(([k,title])=>`<div><small>${title}</small><strong>${fmt(r,k)}</strong></div>`).join('');
+  el('flags').textContent=`--tage 4 --bp-late --bp-banks ${r.banks} --bp-wbuf ${r.depth}`;
+  let list='<tr><th>布局</th><th>Bank / D</th><th>写消除</th><th>IPC</th><th>IPC 损失</th><th>多用周期</th><th>停取指</th><th>实写</th></tr>';
+  for(const x of [...group].sort((a,b)=>a.banks-b.banks||a.depth-b.depth||a.elide-b.elide||a.layout.localeCompare(b.layout))){
+    if(x.layout==='entry' && x.elide && x.variant!==selected && !group.some(y=>(!y.elide||y.layout!=='entry') && y.depth===x.depth && y.banks===x.banks))continue;
+    const label={reference:'1R1W',entry:'按表项',row:'按行',xor:'异或'}[x.layout];
+    list+=`<tr class="${x.variant===selected?'mark':''}"><td>${label}</td><td>${x.banks?x.banks+' / '+x.depth:'—'}</td><td>${x.elide?'开':'关'}</td>`;
+    list+=['ipc','ipc_loss_pct','extra_cycles','bp_port_stalls','bp_physical'].map(k=>`<td>${fmt(x,k)}</td>`).join('')+'</tr>';
+  }
+  el('compare').innerHTML=list;
+}
+for(const name in data)el('program').add(new Option(name,name));
+for(const key in metrics)el('metric').add(new Option(metrics[key],key));
+el('matrix').onclick=e=>{
+  if(!e.target.dataset.id)return;
+  selected=e.target.dataset.id; draw();
+  el('matrix').querySelector('[aria-pressed=true]').focus({preventScroll:true});
+};
+el('program').onchange=el('metric').onchange=draw;
+draw();
+</script>
+</html>

@@ -31,6 +31,8 @@ constexpr Field fields[] = {
     FIELD(br_resolve), FIELD(br_btb_hit), FIELD(br_mispred),
     FIELD(ghr), FIELD(resolved_ghr), FIELD(pht_index), FIELD(br_index), FIELD(br_taken), FIELD(br_pred_taken),
     FIELD(br_loop_used), FIELD(br_tage_taken), FIELD(bp_port_busy), FIELD(bp_port_stall),
+    FIELD(bp_updates), FIELD(bp_merges), FIELD(bp_forward), FIELD(bp_conflict), FIELD(bp_writes),
+    FIELD(bp_read_banks), FIELD(bp_write_banks), FIELD(bp_depths),
     FIELD(br_provider), FIELD(bp_override), FIELD(bp_bubble), FIELD(override_pc),
     FIELD(jal_resolve), FIELD(jal_btb_hit), FIELD(jalr_resolve),
     FIELD(mem_rd_delay), FIELD(mem_rd_wait), FIELD(mem_rd_row),
@@ -100,6 +102,10 @@ void report(const Core& cpu, const char* verdict) {
                   << " direction_misses=" << s.direction_misses
                   << " loop_uses=" << s.loop_uses << " loop_exits=" << s.loop_exits
                   << " loop_help=" << s.loop_help << " loop_hurt=" << s.loop_hurt
+                  << " bp_conflicts=" << s.bp_conflicts << " bp_candidates=" << s.bp_candidates
+                  << " bp_elided=" << s.bp_elided << " bp_merged=" << s.bp_merged
+                  << " bp_forwarded=" << s.bp_forwarded << " bp_physical=" << s.bp_physical
+                  << " bp_pending=" << s.bp_pending << " bp_occupancy=" << s.bp_occupancy
                   << " bp_port_stalls=" << s.bp_port_stalls
                   << " bp_overrides=" << s.bp_overrides << " bp_bubbles=" << s.bp_bubbles
                   << " jal_btb_hits=" << s.jal_btb_hits << " jal_redirects=" << s.jal_redirects
@@ -133,7 +139,7 @@ int sc_main(int argc, char** argv) try {
     cfg.cache = true;
 #endif
     uint64_t limit = 10000000;
-    bool roi = false, explicit_size = false;
+    bool roi = false, explicit_size = false, wbuf_set = false;
     Interval monitor;
     bool read_set = false, write_set = false, row_options = false;
     std::string path, trace;
@@ -157,6 +163,18 @@ int sc_main(int argc, char** argv) try {
             if (!cfg.loop_entries || cfg.loop_entries > 256 || (cfg.loop_entries & (cfg.loop_entries - 1)))
                 throw std::runtime_error("--loop requires a power of two from 1 to 256");
         } else if (rv64m && key == "--bp-1rw") cfg.shared_direction_port = true;
+        else if (rv64m && key == "--bp-banks" && i + 1 < argc) {
+            cfg.bp_banks = number(argv[++i]);
+            if (!cfg.bp_banks || cfg.bp_banks > 16 || (cfg.bp_banks & (cfg.bp_banks - 1)))
+                throw std::runtime_error("--bp-banks must be a power of two from 1 to 16");
+        } else if (rv64m && key == "--bp-wbuf" && i + 1 < argc) {
+            cfg.bp_wbuf = number(argv[++i]);
+            wbuf_set = true;
+            if (cfg.bp_wbuf > TagePorts::max_depth)
+                throw std::runtime_error("--bp-wbuf must be between 0 and 8");
+        } else if (rv64m && key == "--bp-no-elide") cfg.bp_no_elide = true;
+        else if (rv64m && key == "--bp-row-banks") cfg.bp_row_banks = true;
+        else if (rv64m && key == "--bp-xor-banks") cfg.bp_xor_banks = true;
         else if (rv64m && key == "--dcache") cfg.dcache_mib = 4;
         else if (rv64m && key == "--l1d") cfg.l1d = true;
         else if (rv64m && key == "--l1d-blocking") cfg.l1d = cfg.l1_blocking = true;
@@ -209,6 +227,12 @@ int sc_main(int argc, char** argv) try {
     }
     if ((cfg.loop_entries || cfg.shared_direction_port) && cfg.predictor != Predictor::Tage)
         throw std::runtime_error("--loop and --bp-1rw require --tage");
+    if (cfg.bp_banks && (cfg.predictor != Predictor::Tage || cfg.shared_direction_port))
+        throw std::runtime_error("--bp-banks requires --tage and conflicts with --bp-1rw");
+    if (cfg.bp_row_banks && cfg.bp_xor_banks)
+        throw std::runtime_error("choose either row or XOR interleaving");
+    if ((wbuf_set || cfg.bp_no_elide || cfg.bp_row_banks || cfg.bp_xor_banks) && !cfg.bp_banks)
+        throw std::runtime_error("buffer and banking options require --bp-banks");
     if (cfg.history_bits > 32)
         throw std::runtime_error("--ghr must be between 0 and 32");
     if (cfg.pht_entries < 2 || cfg.pht_entries > 65536 || (cfg.pht_entries & (cfg.pht_entries - 1)))
@@ -238,6 +262,7 @@ int sc_main(int argc, char** argv) try {
             "[--latency N] [--write-latency N] [--beat-gap N] [--split-store] "
             "[--activate N --precharge N --turnaround N] [--bp N] [--no-jal-btb] "
             "[--gshare] [--ghr N] [--pht N] [--tage KiB | --tournament KiB] [--bp-late] [--loop N] [--bp-1rw] "
+            "[--bp-banks N --bp-wbuf D [--bp-no-elide] [--bp-row-banks | --bp-xor-banks]] "
             "[--max N] [--trace FILE]" :
             "usage: IMAGE.bin [--cache --latency N --lines N --split-store] [--bp N] [--max N] [--trace FILE]");
 #ifdef LOCKSTEP

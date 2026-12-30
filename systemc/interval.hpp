@@ -75,7 +75,9 @@ public:
         DELTA(branches); DELTA(mispred); DELTA(jumps); DELTA(redirects);
         DELTA(btb_hits); DELTA(btb_hit_mispred); DELTA(jal); DELTA(returns);
         DELTA(loop_uses); DELTA(loop_exits); DELTA(loop_help); DELTA(loop_hurt);
-        DELTA(bp_port_stalls);
+        DELTA(bp_port_stalls); DELTA(bp_conflicts); DELTA(bp_candidates); DELTA(bp_elided);
+        DELTA(bp_merged); DELTA(bp_forwarded); DELTA(bp_physical); DELTA(bp_occupancy);
+        out << " bp_start_pending=" << first.bp_pending << " bp_pending=" << last.bp_pending;
         DELTA(direction_misses); DELTA(bp_overrides); DELTA(bp_bubbles);
         DELTA(jal_btb_hits); DELTA(jal_redirects);
         DELTA(hits); DELTA(misses); DELTA(dropped); DELTA(dc_hits); DELTA(dc_misses);

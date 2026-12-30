@@ -271,8 +271,9 @@ void Core::train(const Slot& x, bool taken) {
     auto& e = bp[(x.pc >> 2) % bp.size()];
     // Use the original lookup index even on a BTB miss. The IF read
     // precedes this update on a same-edge collision.
-    if (cfg.predictor != Predictor::Btb && x.op == Op::Branch)
-        directions.train(x.pc, x.direction.lookup, taken);
+    if ((cfg.predictor == Predictor::Gshare || cfg.predictor == Predictor::Tournament)
+        && x.op == Op::Branch)
+        directions.train_simple(x.pc, x.direction.lookup, taken);
     // Train TAGE on its original prediction even when the loop table won.
     if (cfg.loop_entries && x.op == Op::Branch && Signed(x.imm) < 0)
         loops.train(x.pc, taken);
@@ -938,8 +939,8 @@ void Core::advance_im_fetch(State& n, const Prediction& prediction) {
         return;
     }
 
-    // Conservative single-port alternative: every resolving conditional
-    // reserves this edge for a parallel write to the direction banks.
+    // Legacy single-port reservation or a real bank conflict without
+    // buffer space. An override or prior backpressure takes precedence.
     if (sample.bp_port_busy) {
         sample.bp_port_stall = 1;
         return;
@@ -1205,8 +1206,20 @@ void Core::tick() {
     if (s.lsu >= DCProbe) advance_dcache(n);
     else advance_store(n);
     if constexpr (rv64m) {
-        p.bp_port_busy = cfg.shared_direction_port && branch;
-        advance_im_fetch(n, prediction);
+        if (cfg.predictor == Predictor::Tage) {
+            const auto& query = prediction.direction.lookup.training;
+            const auto writes = branch ? directions.train_tage(result.pc, result.direction.lookup, taken)
+                                       : TagePorts::Writes{};
+            const auto plan = directions.ports.plan(query, writes);
+            p.bp_port_busy = plan.blocked || (cfg.shared_direction_port && branch);
+            advance_im_fetch(n, prediction);
+            directions.ports.clock(query, writes, plan, p, stats);
+            if (writes.mask) {
+                if (n.d.valid) writes.bypass(n.d.direction.lookup.training);
+                if (n.f.valid) writes.bypass(n.f.direction.lookup.training);
+                if (n.fetch != Idle && !n.stale) writes.bypass(n.fetch_direction.lookup.training);
+            }
+        } else advance_im_fetch(n, prediction);
         if (cfg.predictor != Predictor::Btb) advance_history(n, branch, taken);
     } else advance_fetch(n, response_ready);
     if (branch || (jal && predict_jal)) train(result, taken);

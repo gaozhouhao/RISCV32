@@ -36,9 +36,10 @@ def step(value, bit, limit=3):
     return min(limit, value+1) if bit else max(0, value-1)
 
 
-def replay(kind, kib, late, options):
+def replay(kind, kib, late, options, ports=()):
     flags = ["--"+kind, str(kib)] + (["--bp-late"] if late else [])
-    rows, commits = run(f"{kind}-{kib}-{late}", *flags, *options)
+    suffix = "-".join(ports)
+    rows, commits = run(f"{kind}-{kib}-{late}{suffix}", *flags, *options, *ports)
     assert commits == reference
     actual, pending = deque(commits), deque()
     tage = kind == "tage"
@@ -160,7 +161,7 @@ def replay(kind, kib, late, options):
     assert not actual and indirect == 12
     assert sources == set(range(5 if tage else 2)), sources
     assert bool(changes) == late and bool(bubbles) == (late and options == cache)
-    print("PASS", kind, kib, "KiB", "late" if late else "fast", "overrides", changes, "bubbles", bubbles)
+    print("PASS", kind, *ports, kib, "KiB", "late" if late else "fast", "overrides", changes, "bubbles", bubbles)
 
 
 reference = run("reference", *cache)[1]
@@ -169,6 +170,12 @@ for kind in ["tage", "tournament"]:
     replay(kind, 4, True, cache)
     replay(kind, 8, True, ["--ysyx-icache"])
     replay(kind, 2, True, [])
+# The reference above immediately applies every training update. A different
+# bank schedule may stall fetches, but may never change what a query sees.
+replay("tage", 4, True, cache, ["--bp-banks", "1", "--bp-wbuf", "4"])
+replay("tage", 4, True, cache, ["--bp-banks", "2", "--bp-wbuf", "1"])
+replay("tage", 4, True, cache, ["--bp-banks", "4", "--bp-wbuf", "2", "--bp-row-banks"])
+replay("tage", 4, True, cache, ["--bp-banks", "2", "--bp-wbuf", "2", "--bp-xor-banks"])
 for bad in (["--tage", "0"], ["--tournament", "3"], ["--tage", "16"], ["--tage", "1", "--ghr", "4"],
             ["--gshare", "--tournament", "2"], ["--bp-late"], ["--tage", "4", "--bp", "0"]):
     assert subprocess.run([*sim, *bad], capture_output=True).returncode != 0

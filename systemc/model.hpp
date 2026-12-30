@@ -45,6 +45,8 @@ struct Config {
     bool late_prediction = false;
     unsigned loop_entries{};
     bool shared_direction_port = false;
+    unsigned bp_banks{}, bp_wbuf{}; // 0 banks = independent direction read/write
+    bool bp_no_elide{}, bp_row_banks{}, bp_xor_banks{};
     unsigned history_bits = 8, pht_entries = 4096;
     unsigned predictors = rv64m ? 512 : 32;   // zero selects always fall-through
 };
@@ -69,6 +71,8 @@ struct Sample {
     Word br_resolve{}, br_btb_hit{}, br_mispred{};
     Word ghr{}, resolved_ghr{}, pht_index{}, br_index{}, br_taken{}, br_pred_taken{};
     Word br_loop_used{}, br_tage_taken{}, bp_port_busy{}, bp_port_stall{};
+    Word bp_updates{}, bp_merges{}, bp_forward{}, bp_conflict{}, bp_writes{};
+    Word bp_read_banks{}, bp_write_banks{}, bp_depths{};
     Word br_provider{}, bp_override{}, bp_bubble{}, override_pc{};
     Word jal_resolve{}, jal_btb_hit{}, jalr_resolve{};
     Word mem_rd_delay{}, mem_rd_wait{}, mem_rd_row{};
@@ -83,6 +87,8 @@ struct Stats {
     uint64_t cycles{}, retired{}, loads{}, stores{}, branches{}, taken{}, mispred{}, jumps{};
     uint64_t btb_hits{}, btb_hit_mispred{}, jal{}, returns{};
     uint64_t loop_uses{}, loop_exits{}, loop_help{}, loop_hurt{}, bp_port_stalls{};
+    uint64_t bp_conflicts{}, bp_candidates{}, bp_elided{}, bp_merged{}, bp_forwarded{};
+    uint64_t bp_physical{}, bp_pending{}, bp_occupancy{};
     uint64_t direction_misses{}, bp_overrides{}, bp_bubbles{};
     uint64_t jal_btb_hits{}, jal_redirects{};
     uint64_t raw{}, decode_wait{}, redirects{}, hits{}, misses{}, dropped{};
