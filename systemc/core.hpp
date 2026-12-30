@@ -1,6 +1,7 @@
 #pragma once
 #include "model.hpp"
 #include "direction.hpp"
+#include "loop_predictor.hpp"
 #include "memory_timing.hpp"
 #include "dcache.hpp"
 #include <systemc>
@@ -23,6 +24,8 @@ private:
                     Mul, Div, Csr, Mret, FenceI, Trap, Nop };
     struct Direction {
         DirectionTables::Lookup lookup;
+        bool use_loop{}, loop_taken{};
+        bool final_direction() const { return use_loop ? loop_taken : lookup.prediction; }
         bool conditional{}, taken{}; // BTB-recognized branch and its predicted direction
     };
     struct Slot {
@@ -94,6 +97,7 @@ private:
     bool sram(Word addr) const { return addr - base < (Word(cfg.ram_mib) << 20); }
     std::vector<Entry> bp;
     DirectionTables directions;
+    LoopPredictor loops;
     uint32_t history_mask{};
     std::vector<Line> lines;
     std::array<Word, register_count> regs{};

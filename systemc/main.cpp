@@ -30,6 +30,7 @@ constexpr Field fields[] = {
     FIELD(if_data), FIELD(if_take),
     FIELD(br_resolve), FIELD(br_btb_hit), FIELD(br_mispred),
     FIELD(ghr), FIELD(resolved_ghr), FIELD(pht_index), FIELD(br_index), FIELD(br_taken), FIELD(br_pred_taken),
+    FIELD(br_loop_used), FIELD(br_tage_taken), FIELD(bp_port_busy), FIELD(bp_port_stall),
     FIELD(br_provider), FIELD(bp_override), FIELD(bp_bubble), FIELD(override_pc),
     FIELD(jal_resolve), FIELD(jal_btb_hit), FIELD(jalr_resolve),
     FIELD(mem_rd_delay), FIELD(mem_rd_wait), FIELD(mem_rd_row),
@@ -97,6 +98,9 @@ void report(const Core& cpu, const char* verdict) {
         std::cout << " btb_hits=" << s.btb_hits << " btb_hit_mispred=" << s.btb_hit_mispred
                   << " jal=" << s.jal << " returns=" << s.returns
                   << " direction_misses=" << s.direction_misses
+                  << " loop_uses=" << s.loop_uses << " loop_exits=" << s.loop_exits
+                  << " loop_help=" << s.loop_help << " loop_hurt=" << s.loop_hurt
+                  << " bp_port_stalls=" << s.bp_port_stalls
                   << " bp_overrides=" << s.bp_overrides << " bp_bubbles=" << s.bp_bubbles
                   << " jal_btb_hits=" << s.jal_btb_hits << " jal_redirects=" << s.jal_redirects
                   << " mul=" << s.multiplies << " div_rem=" << s.divides
@@ -148,6 +152,11 @@ int sc_main(int argc, char** argv) try {
             select_predictor(key == "--tage" ? Predictor::Tage : Predictor::Tournament);
             cfg.predictor_kib = number(argv[++i]);
         } else if (rv64m && key == "--bp-late") cfg.late_prediction = true;
+        else if (rv64m && key == "--loop" && i + 1 < argc) {
+            cfg.loop_entries = number(argv[++i]);
+            if (!cfg.loop_entries || cfg.loop_entries > 256 || (cfg.loop_entries & (cfg.loop_entries - 1)))
+                throw std::runtime_error("--loop requires a power of two from 1 to 256");
+        } else if (rv64m && key == "--bp-1rw") cfg.shared_direction_port = true;
         else if (rv64m && key == "--dcache") cfg.dcache_mib = 4;
         else if (rv64m && key == "--l1d") cfg.l1d = true;
         else if (rv64m && key == "--l1d-blocking") cfg.l1d = cfg.l1_blocking = true;
@@ -198,6 +207,8 @@ int sc_main(int argc, char** argv) try {
     } else if (cfg.late_prediction) {
         throw std::runtime_error("--bp-late requires --tage or --tournament");
     }
+    if ((cfg.loop_entries || cfg.shared_direction_port) && cfg.predictor != Predictor::Tage)
+        throw std::runtime_error("--loop and --bp-1rw require --tage");
     if (cfg.history_bits > 32)
         throw std::runtime_error("--ghr must be between 0 and 32");
     if (cfg.pht_entries < 2 || cfg.pht_entries > 65536 || (cfg.pht_entries & (cfg.pht_entries - 1)))
@@ -226,7 +237,7 @@ int sc_main(int argc, char** argv) try {
             "[--l1d | --l1d-blocking] [--dcache | --dcache-mib N] [--dc-latency N] [--ram-mib N] [--roi] "
             "[--latency N] [--write-latency N] [--beat-gap N] [--split-store] "
             "[--activate N --precharge N --turnaround N] [--bp N] [--no-jal-btb] "
-            "[--gshare] [--ghr N] [--pht N] [--tage KiB | --tournament KiB] [--bp-late] "
+            "[--gshare] [--ghr N] [--pht N] [--tage KiB | --tournament KiB] [--bp-late] [--loop N] [--bp-1rw] "
             "[--max N] [--trace FILE]" :
             "usage: IMAGE.bin [--cache --latency N --lines N --split-store] [--bp N] [--max N] [--trace FILE]");
 #ifdef LOCKSTEP

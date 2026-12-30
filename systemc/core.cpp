@@ -60,7 +60,7 @@ bool serial(Word addr) { return (addr >> 12) == 0x10000; }
 
 Core::Core(sc_core::sc_module_name name, Config config, const std::vector<Beat>& image)
     : sc_module(name), cfg(config), ram(image), dc(cfg.dcache_mib), bp(cfg.predictors),
-      directions(cfg), lines(cfg.lines) {
+      directions(cfg), loops(cfg.loop_entries), lines(cfg.lines) {
     history_mask = (uint64_t{1} << cfg.history_bits) - 1;
     ram.words.resize((size_t(cfg.ram_mib) << 20) / sizeof(Beat));
     SC_METHOD(tick);
@@ -232,7 +232,12 @@ Core::Prediction Core::predict(Word pc) const {
         const auto& e = bp[(pc >> 2) % bp.size()];
         if (e.valid && e.pc == pc) {
             dir.conditional = !e.direct_jump;
-            const bool fast = cfg.late_prediction ? dir.lookup.base : dir.lookup.prediction;
+            if (cfg.loop_entries && dir.conditional && e.target < pc) {
+                const bool busy = (s.d.valid && s.d.pc == pc) || (s.f.valid && s.f.pc == pc) ||
+                                  (s.fetch != Idle && !s.stale && s.request == pc);
+                if (!busy) dir.use_loop = loops.predict(pc, dir.loop_taken);
+            }
+            const bool fast = cfg.late_prediction ? dir.lookup.base : dir.final_direction();
             dir.taken = dir.conditional && (cfg.predictor == Predictor::Btb ? e.count >= 2 : fast);
             return {(e.direct_jump || dir.taken) ? e.target : pc + 4, true, dir, e.target};
         }
@@ -268,6 +273,9 @@ void Core::train(const Slot& x, bool taken) {
     // precedes this update on a same-edge collision.
     if (cfg.predictor != Predictor::Btb && x.op == Op::Branch)
         directions.train(x.pc, x.direction.lookup, taken);
+    // Train TAGE on its original prediction even when the loop table won.
+    if (cfg.loop_entries && x.op == Op::Branch && Signed(x.imm) < 0)
+        loops.train(x.pc, taken);
     // One shared entry per index. An unconditional jump never uses or
     // changes a conditional counter belonging to another instruction.
     if (x.op == Op::Jal) {
@@ -865,7 +873,7 @@ void Core::advance_im_fetch(State& n, const Prediction& prediction) {
         sample.bp_override = 1;
         sample.override_pc = s.override_pc;
         n.fetch_pc = n.predicted = s.override_pc;
-        n.fetch_direction.taken = s.fetch_direction.lookup.prediction;
+        n.fetch_direction.taken = s.fetch_direction.final_direction();
     }
     sample.if_response = response;
     if (response) {
@@ -930,6 +938,13 @@ void Core::advance_im_fetch(State& n, const Prediction& prediction) {
         return;
     }
 
+    // Conservative single-port alternative: every resolving conditional
+    // reserves this edge for a parallel write to the direction banks.
+    if (sample.bp_port_busy) {
+        sample.bp_port_stall = 1;
+        return;
+    }
+
     // PC advances only on acceptance. A hit registers exactly one word;
     // the old response may advance to IF/ID on this same clock edge.
     sample.if_accept = 1;
@@ -938,9 +953,9 @@ void Core::advance_im_fetch(State& n, const Prediction& prediction) {
     n.predicted_hit = prediction.hit;
     n.fetch_direction = prediction.direction;
     if (cfg.late_prediction && prediction.direction.conditional &&
-        prediction.direction.taken != prediction.direction.lookup.prediction) {
+        prediction.direction.taken != prediction.direction.final_direction()) {
         n.override_pending = true;
-        n.override_pc = prediction.direction.lookup.prediction ? prediction.target : s.fetch_pc + 4;
+        n.override_pc = prediction.direction.final_direction() ? prediction.target : s.fetch_pc + 4;
     }
     n.request = s.fetch_pc;
     n.predicted = sample.prediction;
@@ -974,6 +989,7 @@ void Core::tick() {
         s = State{};
         dc.reset();
         directions.reset();
+        loops.reset();
         if (cfg.l1d) l1.reset();
         for (auto& e : bp) e.valid = false;
         for (auto& line : lines) line.valid = false;
@@ -1189,6 +1205,7 @@ void Core::tick() {
     if (s.lsu >= DCProbe) advance_dcache(n);
     else advance_store(n);
     if constexpr (rv64m) {
+        p.bp_port_busy = cfg.shared_direction_port && branch;
         advance_im_fetch(n, prediction);
         if (cfg.predictor != Predictor::Btb) advance_history(n, branch, taken);
     } else advance_fetch(n, response_ready);
@@ -1206,10 +1223,19 @@ void Core::tick() {
         p.br_mispred = miss;
         p.br_index = branch ? result.direction.lookup.index : 0;
         p.br_provider = branch ? result.direction.lookup.provider : 0;
-        stats.bp_overrides += p.bp_override;
-        stats.bp_bubbles += p.bp_bubble;
         p.br_taken = branch && taken;
         p.br_pred_taken = branch && result.direction.taken;
+        p.br_loop_used = branch && result.direction.use_loop;
+        p.br_tage_taken = branch && cfg.predictor == Predictor::Tage && result.direction.lookup.prediction;
+        stats.loop_uses += p.br_loop_used;
+        stats.loop_exits += p.br_loop_used && !taken;
+        if (p.br_loop_used && p.br_tage_taken != p.br_pred_taken) {
+            if (p.br_pred_taken == p.br_taken) ++stats.loop_help;
+            else ++stats.loop_hurt;
+        }
+        stats.bp_port_stalls += p.bp_port_stall;
+        stats.bp_overrides += p.bp_override;
+        stats.bp_bubbles += p.bp_bubble;
         stats.direction_misses += p.br_taken != p.br_pred_taken;
         stats.btb_hits += p.br_btb_hit;
         stats.btb_hit_mispred += miss && result.btb_hit;

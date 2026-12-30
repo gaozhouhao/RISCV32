@@ -1,0 +1,43 @@
+// Isolated stream of prediction reads. Physical PCs are in 4-byte words.
+// Address, query tag, direction selection and history feed the next lookup.
+module predict_path(input clk, input redirect, input [29:0] restart_pc,
+    input [31:0] restart_hist, output valid, output [29:0] pc,
+    output [31:0] hist, output taken, output [2:0] provider);
+
+    reg [29:0] pc_q, repair_pc;
+    reg [31:0] hist_q, repair_hist;
+    reg repair;
+    wire [63:0] btb;
+    fakeram45_512x64 btb_ram(clk, 1'b1, 1'b0, pc[8:0], 64'b0, 64'b0, btb);
+    wire hit = btb[52] && btb[50:30] == pc_q[29:9];
+    wire conditional = hit && !btb[51];
+    wire [29:0] sequential = pc_q + 1;
+    wire [29:0] target = btb[29:0];
+    wire [31:0] counters;
+    @BASE@ base_ram(clk, 1'b1, 1'b0, pc[@B@:4], 32'b0, 32'b0, counters);
+    wire fast = counters[{pc_q[3:0],1'b1}];
+    wire [3:0] tags_hit, choice;
+@TABLES@
+    assign provider = tags_hit[3] ? 4 : tags_hit[2] ? 3 :
+                      tags_hit[1] ? 2 : tags_hit[0] ? 1 : 0;
+    wire short_dir = tags_hit[1] ? choice[1] : tags_hit[0] ? choice[0] : fast;
+    wire long_dir = tags_hit[3] ? choice[3] : choice[2];
+    wire tagged_dir = (|tags_hit[3:2]) ? long_dir : short_dir;
+@LOOP@
+    wire primary = @LATE@ ? fast : final_dir;
+    assign taken = hit && (btb[51] || primary);
+    wire [29:0] normal_pc = taken ? target : sequential;
+    wire [31:0] normal_hist = conditional ? {hist_q[30:0],primary} : hist_q;
+    wire disagree = @LATE@ && conditional && (fast != final_dir);
+    assign valid = redirect || repair || !disagree;
+    assign pc = redirect ? restart_pc : repair ? repair_pc : normal_pc;
+    assign hist = redirect ? restart_hist : repair ? repair_hist : normal_hist;
+    always @(posedge clk) begin
+        pc_q <= pc;
+        hist_q <= hist;
+        repair <= !redirect && !repair && disagree;
+        // If corrected, the actual late direction is the inverse of fast.
+        repair_pc <= fast ? sequential : target;
+        repair_hist <= {hist_q[30:0],!fast};
+    end
+endmodule
