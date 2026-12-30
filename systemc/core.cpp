@@ -345,10 +345,14 @@ void Core::advance_bus(State& n, bool ready) {
         } else if (cfg.cache) {
             auto& line = lines[(s.request >> 4) % lines.size()];
             line.data.at(s.beat) = sample.rdata;
+            // Tap the selected refill beat. No second array port on the
+            // last write, and no early restart before the full line arrives.
+            const unsigned index = (s.request >> 2) & 3;
+            if (rv64m && s.beat == index) n.cache_data = sample.rdata;
             if (last) {
                 line.valid = true;
                 line.number = s.request >> 4;
-                n.cache_data = line.data[(s.request >> 2) & 3];
+                if (!rv64m) n.cache_data = line.data[index];
                 n.cache = Response;
             }
         }
@@ -475,6 +479,94 @@ void Core::advance_fetch(State& n, bool ready) {
         ++stats.dropped;
 }
 
+// RV64IM: a registered response between the synchronous I-cache and IF/ID.
+// An accepted request owns that slot until it is consumed or discarded.
+// At most one outstanding miss (or one uncached request) can own the port.
+void Core::advance_im_fetch(State& n) {
+    const bool response = s.cache == Response;
+    const bool outstanding = s.fetch != Idle && !response;
+    const bool fence = s.w.valid && s.w.op == Op::FenceI;
+    const bool kill = sample.redirect || fence;
+    sample.if_response = response;
+    if (response) sample.if_pc = s.request;
+
+    // The shared bus still uses a registered grant. Even a killed read
+    // must drain, and a blocked decoder cannot tie up the R channel.
+    if (!cfg.cache && sample.ar && s.grant == Instr) n.fetch = Waiting;
+    if (!cfg.cache && sample.r && s.owner == Instr) {
+        n.cache_data = sample.rdata;
+        n.cache = Response;
+    }
+    if (kill) {
+        n.f.valid = n.exception_pending = false;
+        n.fetch_pc = fence ? s.w.next : sample.target;
+        n.stale = outstanding;
+        if (fence) n.fence = Drain;
+    } else if (sample.f_ready) {
+        n.f.valid = false;
+    }
+    if (outstanding) return; // includes the last refill/write edge
+
+    if (response) {
+        if (kill || s.stale) {
+            sample.if_drop = 1;
+            ++stats.dropped;
+        } else {
+            if (n.f.valid) return; // hold data, PC and prediction under backpressure
+            n.f = decode(s.request, s.cache_data, s.predicted);
+            if (s.exception_pending) {
+                n.f.op = Op::Trap;
+                n.f.cause = (s.request & 3) ? 0 : 1;
+            }
+        }
+        n.cache = Lookup;
+        n.fetch = Idle;
+        n.stale = false;
+    }
+    if (kill) return;
+    if (s.fence == Drain) {
+        n.fence = Flush;
+        return;
+    }
+    if (s.fence == Flush) {
+        for (auto& line : lines) line.valid = false;
+        for (auto& e : bp) e.valid = false;
+        n.fence = Open;
+        n.fence_pending = false;
+        return;
+    }
+    if (s.exception_pending || n.trap_pending || n.fence_pending) return;
+
+    // PC advances only on acceptance. A hit registers exactly one word;
+    // the old response may advance to IF/ID on this same clock edge.
+    sample.if_accept = 1;
+    n.request = s.fetch_pc;
+    n.predicted = sample.prediction;
+    n.fetch_pc = sample.prediction;
+    n.fetch = Waiting;
+    if ((s.fetch_pc & 3) || !sram(s.fetch_pc)) {
+        // Carry speculative faults like data, so a redirect can squash them.
+        n.exception_pending = true;
+        n.cache = Response;
+        n.cache_data = 0;
+    } else if (!cfg.cache) {
+        n.fetch = Send;
+    } else {
+        const Word number = s.fetch_pc >> 4;
+        const auto& line = lines[number % lines.size()];
+        if (line.valid && line.number == number) {
+            sample.if_hit = 1;
+            ++stats.hits;
+            n.cache_data = line.data[(s.fetch_pc >> 2) & 3];
+            n.cache = Response;
+        } else {
+            sample.if_miss = 1;
+            ++stats.misses;
+            n.cache = RefillAddr;
+        }
+    }
+}
+
 void Core::tick() {
     if (reset.read()) {
         s = State{};
@@ -556,7 +648,11 @@ void Core::tick() {
     const Word a = operand(s.d.rs1(), s.d.use1);
     const Word b = operand(s.d.rs2(), s.d.use2);
     const Slot& head = s.x.front();
-    p.x_ready = s.lsu == Free && !w.valid;
+    // One LS/WB register. The old entry commits from s.w while the next
+    // one is latched in n.w. A pending memory transaction keeps ownership
+    // through the edge that captures its final response.
+    p.x_ready = rv64m ? !trap && (s.lsu == Free || s.lsu == Complete)
+                      : s.lsu == Free && !w.valid;
     p.x_valid = head.valid && head.ready_at <= now;
     if (p.x_valid) p.x_pc = head.pc;
     const bool dequeue = p.x_valid && p.x_ready;
@@ -614,10 +710,14 @@ void Core::tick() {
             if (s.f.op == Op::FenceI) n.fence_pending = true;
         }
     }
-    const bool response_ready = s.fetch == Waiting && (!s.f.valid || p.f_ready);
+    // A direct read reserves the registered response, not IF/ID. There is
+    // never a second bus request competing for the same response slot.
+    const bool response_ready = s.fetch == Waiting &&
+        (rv64m ? s.cache != Response : (!s.f.valid || p.f_ready));
     advance_bus(n, response_ready);
     advance_store(n);
-    advance_fetch(n, response_ready);
+    if constexpr (rv64m) advance_im_fetch(n);
+    else advance_fetch(n, response_ready);
     if (branch) train(result, taken);
     commit();
     if (!(rv64 && w.valid && w.csr_write && (w.inst >> 20) == 0xb00)) ++counter;

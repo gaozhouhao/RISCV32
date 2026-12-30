@@ -75,14 +75,14 @@ behind_load:
     li a1, 98
     bne s4, a1, fail
 
-# With direct fetch, an eight-cycle DIVU and a three-cycle MUL finish together.
-    li a1, 512
+# With direct fetch, a seven-cycle DIVU and a three-cycle MUL finish together.
+    li a1, 64
 dual_div:
     divu s5, a1, t2
 dual_mul:
     mul s6, t1, t2
     add s7, s5, s6
-    li a1, 87
+    li a1, 23
     bne s7, a1, fail
 
     divu zero, t0, t1

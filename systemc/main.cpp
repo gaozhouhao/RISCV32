@@ -21,6 +21,7 @@ constexpr Field fields[] = {
     FIELD(bvalid), FIELD(bready), FIELD(b), FIELD(mstatus), FIELD(mtvec),
     FIELD(mepc), FIELD(mcause), FIELD(mcycle), FIELD(mcycleh),
 #ifdef NPC_RV64M
+    FIELD(if_accept), FIELD(if_hit), FIELD(if_miss), FIELD(if_response), FIELD(if_pc), FIELD(if_drop),
     FIELD(ex_count), FIELD(full_stall), FIELD(div_stall), FIELD(mul_issue),
     FIELD(div_issue), FIELD(m_latency), FIELD(mul_done_pc), FIELD(div_done_pc),
 #endif

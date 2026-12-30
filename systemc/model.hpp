@@ -42,6 +42,7 @@ struct Sample {
     Word x_valid{}, x_ready{}, x_pc{}, commit{}, pc{}, inst{}, npc{}, ebreak{}, mmio{};
     Word wen{}, rd{}, wdata{}, ar{}, araddr{}, arlen{}, arsize{}, r{}, rdata{};
     Word aw{}, awaddr{}, awsize{}, w{}, data{}, mask{}, bvalid{}, bready{}, b{};
+    Word if_accept{}, if_hit{}, if_miss{}, if_response{}, if_pc{}, if_drop{};
     Word ex_count{}, full_stall{}, div_stall{}, mul_issue{}, div_issue{}, m_latency{};
     Word mul_done_pc{}, div_done_pc{};
     std::array<Word, register_count> regs{};

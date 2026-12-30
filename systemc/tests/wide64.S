@@ -32,6 +32,9 @@ _start:
     # Verify that writing mcycle preserves its upper half across rollover.
     li t0, 0x12345678fffffffe
     csrw mcycle, t0
+    # Allow two increments even with consecutive single-cycle commits.
+    nop
+    nop
     csrr t1, mcycle
     srli t1, t1, 32
     li t2, 0x12345679

@@ -76,6 +76,7 @@ private:
     void advance_bus(State& next, bool response_ready);
     void advance_store(State& next);
     void advance_fetch(State& next, bool response_ready);
+    void advance_im_fetch(State& next);
     void tick();
 };
 } // namespace rv

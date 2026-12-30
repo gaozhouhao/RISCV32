@@ -36,6 +36,7 @@ def pipeline(directory, mode):
     assert issue[symbols["first_mul"]] == done[symbols["producer"]]
     assert issue[symbols["second_mul"]] == issue[symbols["first_mul"]] + 1
     assert done[symbols["second_mul"]] == done[symbols["first_mul"]] + 1
+    assert commit[symbols["second_mul"]] == commit[symbols["first_mul"]] + 1
     assert issue[symbols["raw_add"]] == done[symbols["raw_mul"]]
     assert issue[symbols["divide_b"]] == done[symbols["divide_a"]]
     assert any(r["div_stall"] for r in trace)
