@@ -1,0 +1,5 @@
+kib,ways,variant,sets,tag_and_dirty,data,flops,logic_um2,sram_um2,total_mm2,sram_min_period_ps,constant_pins,inputs_ps,s1_ps,s2_ps,setup_slack_ps,hold_slack_ps,input_hold_slack_ps,slew_or_period_violations,stress10_slack_ps,stress10_slew_violations,stress20_slack_ps,stress20_slew_violations
+32,8,raw,64,9*64x25,8*512x64,200,2507.316,149577.12,0.15208444,293,249,472.38,2355.97,974.68,-1355.97,54.4,80.96,59,-1244.04,59,-1294.71,59
+32,8,buf,64,9*64x25,8*512x64,200,2869.076,149577.12,0.1524462,293,249,315.82,596.21,974.68,25.32,54.4,80.96,0,-75.98,0,-77.32,0
+32,8,decode,64,9*64x25,8*512x64,238,2970.688,149577.12,0.15254781,293,249,315.82,573.3,941.31,58.69,54.4,80.96,0,-42.46,0,-43.65,0
+32,8,final,64,9*64x25,8*512x64,238,2874.662,149577.12,0.15245178,293,249,315.82,649.8,746.03,253.97,54.4,80.96,0,152.67,0,150.87,0

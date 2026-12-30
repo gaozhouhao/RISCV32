@@ -1,0 +1,152 @@
+// Isolated hit path. The caller supplies natural alignment and physical
+// addresses before edge t. Maintenance runs only after draining requests.
+// op = 0 load, 1 store, 2 install beat, 3 invalidate set.
+module l1hit(input clk, valid, input [1:0] op, input [31:0] addr,
+             input [2:0] f3, input [63:0] wdata, input [@W@-1:0] install_way,
+             output reg response, hit, output reg [63:0] result,
+             output reg [@W@-1:0] dirty_out);
+    localparam W=@W@, S=@S@, T=@T@, TB=@TB@, TW=@TW@, TA=@TA@;
+    localparam DB=@DB@, DA=@DA@, DW=@DW@, LANES=64/DW;
+    wire [S-1:0] idx = addr[6+:S];
+    wire [T-1:0] tag = addr[31:S+6];
+    wire [TW-1:0] entry = {{(TW-1-T){1'b0}}, op==2, tag};
+    reg v0;
+    reg [31:0] a0;
+    reg [1:0] op0;
+    reg [2:0] f0, f1, offset1;
+    reg [W-1:0] install0;
+    reg [63:0] d0;
+    always @(posedge clk) begin
+        v0 <= valid;
+        a0 <= addr;
+        op0 <= op;
+        f0 <= f3;
+        d0 <= wdata;
+        install0 <= install_way;
+    end
+
+    // S1. All ways read their tags at edge t. A hit selects only one
+    // data macro at t+1. Stores write on that same edge, never on a miss.
+    wire [S-1:0] set0 = a0[6+:S];
+    wire [S+2:0] row0 = a0[3+:S+3];
+    wire [W-1:0] way_hit;
+    wire [W-1:0] pick = op0==2 ? install0 : way_hit;
+    wire update = op0==1 || op0==2;
+    wire [7:0] bytes = (op0==2 || f0[1:0]==3) ? 8'hff :
+                       ((f0[1:0]==0 ? 8'h01 : f0[1:0]==1 ? 8'h03 : 8'h0f) << a0[2:0]);
+    wire [63:0] mask;
+    wire [63:0] wd = (op0==2 || f0[1:0]==3) ? d0 :
+        f0[1:0]==0 ? {8{d0[7:0]}} : f0[1:0]==1 ? {4{d0[15:0]}} : {2{d0[31:0]}};
+    genvar way, bank, k;
+    generate for(k=0; k<8; k=k+1)
+        assign mask[k*8+:8] = {8{bytes[k]}};
+    endgenerate
+    wire [W*DB*64-1:0] payload;
+    wire [W*DB-1:0] en;
+    reg [W*DB-1:0] sel1;
+    generate for (way=0; way<W; way=way+1) begin : arrays
+        wire [TB-1:0] tag_hit;
+        for(bank=0; bank<TB; bank=bank+1) begin : tags
+            wire [TW-1:0] tagq;
+            @TAG_RAM@ tag_ram(.clk(clk), .addr_in(idx[TA-1:0]), .wd_in(entry),
+                .ce_in(valid && (idx >> TA)==bank), .w_mask_in({TW{1'b1}}),
+                .we_in(op==3 || (op==2 && install_way[way])), .rd_out(tagq));
+            assign tag_hit[bank] = ((set0 >> TA)==bank) && tagq[T] &&
+                                  tagq[T-1:0]==a0[31:S+6];
+        end
+        assign way_hit[way] = |tag_hit;
+        for(bank=0; bank<DB; bank=bank+1) begin : banks
+            localparam B = way*DB+bank;
+            assign en[B] = v0 && op0!=3 && pick[way] && (row0 >> DA)==bank;
+            for(k=0; k<LANES; k=k+1) begin : slices
+                @DATA_RAM@ data_ram(.clk(clk), .addr_in(row0[DA-1:0]),
+                    .wd_in(wd[k*DW+:DW]), .w_mask_in(mask[k*DW+:DW]),
+                    .ce_in(en[B]), .we_in(update), .rd_out(payload[B*64+k*DW+:DW]));
+            end
+        end
+    end endgenerate
+
+    // Separate dirty bitmap. It can change at t+1 while the tag port
+    // takes the next request. Read on load (also available on a miss).
+    wire [TB*W-1:0] dirty;
+    reg [TB-1:0] dirty_sel;
+    generate for(bank=0; bank<TB; bank=bank+1) begin : metadata
+        wire [TW-1:0] q;
+        wire [W-1:0] touched = op0==3 ? {W{1'b1}} : pick;
+        @TAG_RAM@ dirty_ram(.clk(clk), .addr_in(set0[TA-1:0]),
+            .wd_in({TW{op0==1}}), .w_mask_in({{(TW-W){1'b0}}, touched}),
+            .ce_in(v0 && (set0 >> TA)==bank), .we_in(op0!=0), .rd_out(q));
+        assign dirty[W*bank+:W] = q[W-1:0];
+        always @(posedge clk) dirty_sel[bank] <= (set0 >> TA)==bank;
+    end endgenerate
+
+    reg live1, hit1;
+    always @(posedge clk) begin
+        sel1 <= en;
+        f1 <= f0;
+        offset1 <= a0[2:0];
+        live1 <= v0 && !op0[1];
+        hit1 <= |way_hit;
+    end
+    // S2. Select a returned word, then align and sign/zero extend.
+    reg [63:0] word;
+    reg [W-1:0] dirt;
+    integer j;
+    always @* begin
+        word = 0;
+        dirt = 0;
+        for(j=0; j<W*DB; j=j+1)
+            word = word | (payload[j*64+:64] & {64{sel1[j]}});
+        for(j=0; j<TB; j=j+1)
+            dirt = dirt | (dirty[j*W+:W] & {W{dirty_sel[j]}});
+    end
+`ifdef PREDECODE
+    // Prepare lane and extension enables alongside the tag comparison.
+    // Subword addresses are naturally aligned. Each byte has at most
+    // eight candidate source lanes, only lane 0 can require all eight.
+    wire [7:0] width0 = (f0[1:0]==0 ? 8'h01 : f0[1:0]==1 ? 8'h03 :
+                         f0[1:0]==2 ? 8'h0f : 8'hff);
+    reg [7:0] select1[0:7], pad1[0:7];
+    wire [2:0] last0 = a0[2:0] | (f0[1:0]==0 ? 3'd0 : f0[1:0]==1 ? 3'd1 :
+                                    f0[1:0]==2 ? 3'd3 : 3'd7);
+    generate for(k=0; k<8; k=k+1) begin : byte_lane
+        always @(posedge clk) begin
+            select1[k] <= width0[k] ? (8'b1 << (a0[2:0]+k)) : 8'b0;
+            pad1[k] <= !width0[k] && !f0[2] ? (8'b1 << last0) : 8'b0;
+        end
+        // Lane k can only be supplied by a naturally aligned access of
+        // at least STRIDE bytes. Sign extension runs in parallel.
+        localparam STRIDE = k>=4 ? 8 : k>=2 ? 4 : k==1 ? 2 : 1;
+        reg [7:0] lane;
+        reg extend;
+        integer t;
+        always @* begin
+            lane = 0;
+            for(t=k; t<8; t=t+STRIDE)
+                lane = lane | ({8{select1[k][t]}} & word[t*8+:8]);
+            extend = 0;
+            for(t=0; t<8; t=t+1)
+                extend = extend | (pad1[k][t] & word[t*8+7]);
+        end
+        always @(posedge clk) result[k*8+:8] <= lane | {8{extend}};
+    end endgenerate
+    always @(posedge clk) begin
+        response <= live1;
+        hit <= hit1;
+        dirty_out <= dirt;
+    end
+`else
+    wire [63:0] aligned = word >> {offset1,3'b000};
+    always @(posedge clk) begin
+        response <= live1;
+        hit <= hit1;
+        dirty_out <= dirt;
+        case(f1[1:0])
+            0: result <= {{56{!f1[2] && aligned[7]}},aligned[7:0]};
+            1: result <= {{48{!f1[2] && aligned[15]}},aligned[15:0]};
+            2: result <= {{32{!f1[2] && aligned[31]}},aligned[31:0]};
+            default: result <= word;
+        endcase
+    end
+`endif
+endmodule

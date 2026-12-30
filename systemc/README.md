@@ -16,6 +16,8 @@
 
 `make check-dcache` 验证 4 MiB 写回缓存，`make check-capacity` 比较 1 MiB 和 4 MiB 缓存。`make check-workloads` 运行文件读写和上游 bzip2 压缩解压，首次使用会下载公开交叉工具链和源码到 `build/workloads/`。运行条件、测量方法和 CPU2006 `429.mcf` 的授权输入接口见 [工作负载说明](WORKLOADS.md)。
 
+独立的 [L1 D-cache 时序与面积实验](experiments/l1d/README.md) 比较了 Nangate45 下 16、32、64 KiB 各 2、4、8 路的命中路径，验证了 32 KiB 八路的两拍流水。现有 SystemC 模型仍使用原来的缓存配置。
+
 ## RV64IM 执行单元
 
 ```bash
