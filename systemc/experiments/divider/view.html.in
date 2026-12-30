@@ -1,0 +1,97 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>RV64M 除法器 · 逐拍对比</title>
+<style>
+*{box-sizing:border-box}body{margin:auto;max-width:1080px;padding:4vw 20px;color:#132e3c;background:#f4f6f8;font:15px/1.6 system-ui,sans-serif}
+h1{font-size:clamp(24px,4vw,38px);letter-spacing:-.03em;margin:6px 0}p{margin:5px 0 16px}
+small,label,header,footer,th{color:#486576}header{font-weight:700;letter-spacing:.08em;font-size:13px}
+section,.table{border:1px solid #d8e1e6;border-radius:12px;background:white;overflow:auto;margin:20px 0}
+section{padding:20px}form{display:grid;grid-template-columns:2fr 2fr 1fr;gap:16px}
+input,select,button{font:inherit;border:1px solid #adc2cd;border-radius:6px;padding:8px;background:white;color:#132e3c}
+input,select{margin-top:4px;width:100%;font:16px/1.45 monospace}button{margin:10px 6px 0 0;cursor:pointer;font-size:14px;background:#f3f8fb}
+button:hover{background:#d9ecef}output{display:block;margin-top:14px;font-variant-numeric:tabular-nums;overflow-wrap:anywhere}
+table{width:100%;white-space:nowrap;font-variant-numeric:tabular-nums;border-collapse:collapse;font-size:14px}
+td,th{border-bottom:1px solid #e5edf1;padding:10px;text-align:right}th{font-size:13px;background:#f6fafc}
+td:first-child,th:first-child{text-align:left;padding-left:18px}td:nth-child(2){width:26%;min-width:150px}
+td:last-child,th:last-child{padding-right:18px}.focus{background:#e5f5ef;font-weight:bold}
+.bar{display:flex;align-items:center;justify-content:flex-end;gap:8px}.bar b{min-width:22px}.rail{flex:1;background:#e7edf2;border-radius:4px}
+i{display:block;background:#467b9e;height:9px;border-radius:4px}.focus i{background:#12816b}.bad{color:#ab421a}.bad i{background:#c37a50}
+footer{font-size:14px}strong{color:#076b5b}@media(max-width:680px){form{grid-template-columns:1fr;gap:6px}section{padding:14px}body{padding:20px 12px}}
+</style>
+<header>RV64M　/　NANGATE 45 nm　/　1 GHz · 1.10 V · 25 °C</header>
+<h1>除法器每拍算几位商？</h1>
+<p>同一条指令的商和余数同时产生。修改操作数即可比较延迟，单元面积和时序来自 14 份综合网表。</p>
+<section>
+<form onsubmit="return false">
+<label>被除数<input id="a" value="0xffffffffffffffff" maxlength="80" spellcheck="false"></label>
+<label>除数<input id="b" value="2" maxlength="80" spellcheck="false"></label>
+<label>指令对<select id="op"><option>DIVU / REMU</option><option>DIV / REM</option><option>DIVUW / REMUW</option><option>DIVW / REMW</option></select></label>
+</form>
+<button data-v="0xffffffffffffffff 2 0">64 位长商</button>
+<button data-v="100 7 0">100 ÷ 7</button>
+<button data-v="-100 7 1">负数</button>
+<button data-v="123 0 0">除数为零</button>
+<button data-v="0x80000000 -1 3">W 溢出</button>
+<output id="result" aria-live="polite"></output>
+</section>
+<p><strong>绿色行</strong>为优先比较的两种变长方案。橙色表示在本次约束下时序未通过。每行的启动间隔等于本次操作的延迟。</p>
+<div class="table"><table>
+<thead><tr><th>结构与前缀网络</th><th>本次延迟（拍）</th><th>面积 µm²</th><th>周期 ps</th><th>建立余量 ps</th><th>保持余量 ps</th></tr></thead>
+<tbody id="rows"></tbody></table></div>
+<footer>
+<p>从接收操作数的上升沿算起。除数为零、除数绝对值为 1 或被除数绝对值较小时，所有结构均用 3 拍。其余操作的固定方案用 3 拍加完整迭代次数，变长方案用 4 拍加对齐后的迭代次数。每拍生成 1、2、3、4 位商分别对应 R2、R4、R8、R16。串行方案在同一拍内做两次二进制试减。</p>
+<p>HC 为 Han–Carlson，KS 为 Kogge–Stone。表格按静态时序分析结果显示最差寄存器间周期，包含时钟到输出和建立时间。面积含寄存器。理想时钟，未布局布线。计算器按模型推算，不包含整核前递、写回或其他停顿。</p>
+</footer>
+<script>
+const data=__DATA__;
+const el=id=>document.getElementById(id);
+const hex=x=>"0x"+BigInt.asUintN(64,x).toString(16).padStart(16,"0");
+const magnitude=x=>x<0n?-x:x;
+function operation(a,b,index){
+  const width=index>=2?32:64, narrow=index%2?BigInt.asIntN:BigInt.asUintN;
+  a=narrow(width,a); b=narrow(width,b);
+  const extend=x=>hex(BigInt.asIntN(width,x));
+  const q=extend(b===0n?-1n:a/b), r=extend(b===0n?a:a%b);
+  const x=magnitude(a), y=magnitude(b), fast=y<=1n || x<y;
+  const top=(v,k)=>Math.floor((v.toString(2).length-1)/k);
+  function latency(shape,mode){
+    const k=Math.log2(Number(shape.slice(1)));
+    if(fast)return 3;
+    return mode==="fixed"?3+Math.ceil(width/k):5+top(x,k)-top(y,k);
+  }
+  return {q,r,latency};
+}
+function update(){
+  let calc;
+  try{
+    const read=id=>{
+      const v=el(id).value.trim();
+      if(!/^-?(0x[\da-f]+|\d+)$/i.test(v))throw Error();
+      return v[0]==="-"?-BigInt(v.slice(1)):BigInt(v);
+    };
+    calc=operation(read("a"),read("b"),el("op").selectedIndex);
+  }catch{
+    el("result").textContent="请输入十进制或以 0x 开头的十六进制整数。";
+    el("rows").innerHTML="";
+    return;
+  }
+  el("result").textContent="商 "+calc.q+"　余数 "+calc.r+"　·　寄存器值，W 结果已符号扩展";
+  el("rows").innerHTML=data.map(d=>{
+    const [shape,mode,net]=d.case.split("-");
+    const label=(shape==="s4"?"串行 2 位":shape.toUpperCase())+" · "+(mode==="skip"?"变长":"固定")+" · "+net.toUpperCase();
+    const t=calc.latency(shape,mode);
+    const cls=d.timing_1GHz!=="PASS"?"bad":(["r4-skip-hc","r8-skip-hc"].includes(d.case)?"focus":"");
+    return '<tr class="'+cls+'"><td>'+label+'</td><td><div class="bar"><div class="rail"><i style="width:'+100*t/67+'%"></i></div><b>'+t+'</b></div></td><td>'+
+      Math.round(Number(d.area_um2)).toLocaleString("en-US")+'</td><td>'+d.reg_period_ps+'</td><td>'+d.reg_setup_slack_ps+'</td><td>'+d.reg_hold_slack_ps+'</td></tr>';
+  }).join("");
+}
+for(const node of document.querySelectorAll("input,select"))node.addEventListener("input",update);
+for(const btn of document.querySelectorAll("button"))btn.onclick=()=>{
+  const [a,b,op]=btn.dataset.v.split(" ");
+  el("a").value=a;el("b").value=b;el("op").selectedIndex=Number(op);update();
+};
+update();
+</script>
+</html>

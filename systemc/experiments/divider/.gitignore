@@ -1,0 +1,7 @@
+build/
+__pycache__/
+!*.v.in
+!*.tcl
+!*.csv
+
+!*.html.in

@@ -1,0 +1,89 @@
+// Standalone RV64M divider template. Generate one radix and pipeline at a time.
+// Both quotient and remainder are valid for one cycle. No output backpressure.
+module divider(
+    input clk, reset, start, word_op, signed_op,
+    input [63:0] dividend, divisor,
+    output ready, output reg valid,
+    output reg [63:0] quotient, remainder
+);
+localparam integer K = @K@, SKIP = @SKIP@;
+localparam integer PAD = ((64+K-1)/K)*K, WPAD = ((32+K-1)/K)*K;
+localparam [2:0] IDLE=0, ABS=1, PLAN=2, ALIGN=3, RUN=4, FINISH=5;
+reg [2:0] state;
+reg [63:0] a, b, ma, mb, rem;
+reg [PAD-1:0] stream;
+reg [6:0] count, distance;
+reg w, s, negative_q, negative_r;
+assign ready = !reset && (state == IDLE || state == FINISH);
+wire accept = ready && start;
+
+wire sign_a = s && a[63];
+wire sign_b = s && b[63];
+wire [63:0] abs_a = sign_a ? -a : a;
+wire [63:0] abs_b = sign_b ? -b : b;
+wire zero = (mb == 0);
+wire unit = (mb == 1);
+wire small_a = ma < mb;
+wire shortcut = zero || unit || small_a;
+
+// GENERATED DATAPATH
+
+wire [PAD+63:0] aligned = {{PAD{1'b0}}, ma} << distance;
+wire [PAD-1:0] initial_stream = w ? ({{(PAD-64){1'b0}},ma} << (PAD-WPAD)) : ma;
+wire [63:0] q_signed = negative_q ? -stream[63:0] : stream[63:0];
+wire [63:0] r_signed = negative_r ? -rem : rem;
+
+wire [PAD-1:0] planned = zero ? {PAD{1'b1}} : unit ? ma : (SKIP || small_a) ? 0 : initial_stream;
+
+always @(posedge clk) begin
+    if (reset) begin
+        state <= IDLE;
+        valid <= 0;
+    end else begin
+        valid <= (state == FINISH);
+        case (state)
+            IDLE, FINISH: state <= accept ? ABS : IDLE;
+            ABS: state <= PLAN;
+            PLAN: state <= shortcut ? FINISH : (SKIP ? ALIGN : RUN);
+            ALIGN: state <= RUN;
+            RUN: if (count == 1) state <= FINISH;
+            default: state <= IDLE;
+        endcase
+    end
+    // The old result can retire on the same edge as a new request.
+    if (accept) begin
+        a <= word_op ? {{32{signed_op & dividend[31]}}, dividend[31:0]} : dividend;
+        b <= word_op ? {{32{signed_op & divisor[31]}}, divisor[31:0]} : divisor;
+        w <= word_op;
+        s <= signed_op;
+    end
+    if (state == ABS) begin
+        ma <= abs_a;
+        mb <= abs_b;
+        negative_q <= sign_a ^ sign_b;
+        negative_r <= sign_a;
+    end
+    if (state == PLAN) begin
+        if (!SKIP) count <= rounds;
+        distance <= align_by;
+        // Division by zero returns all ones even for a negative dividend.
+        // MIN/-1 naturally wraps to MIN in the requested operand width.
+        if (zero) negative_q <= 0;
+    end else if (SKIP && state == ALIGN) begin
+        count <= rounds;
+    end else if (state == RUN) begin
+        count <= count - 1'b1;
+    end
+    // The residue is read only during RUN and FINISH, so no hold mux is
+    // needed. Each active source is selected before the final OR.
+    stream <= ({PAD{state == PLAN}} & planned) |
+              ({PAD{SKIP && state == ALIGN}} & aligned[PAD-1:0]) |
+              ({PAD{state == RUN}} & {stream[PAD-K-1:0], digit});
+    rem <= ({64{state == PLAN && (zero || small_a)}} & ma) |
+           ({64{SKIP && state == ALIGN}} & aligned[PAD+63:PAD]) |
+           ({64{state == RUN}} & next_rem);
+    // Downstream logic samples the result only when valid is asserted.
+    quotient <= w ? {{32{q_signed[31]}}, q_signed[31:0]} : q_signed;
+    remainder <= w ? {{32{r_signed[31]}}, r_signed[31:0]} : r_signed;
+end
+endmodule
