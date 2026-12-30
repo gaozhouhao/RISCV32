@@ -56,11 +56,11 @@ Word quotient_or_remainder(Word a, Word b, unsigned f3, bool word) {
 #endif
 
 bool serial(Word addr) { return (addr >> 12) == 0x10000; }
-bool sram(Word addr) { return addr - base < ram_bytes; }
 } // namespace
 
 Core::Core(sc_core::sc_module_name name, Config config, const std::vector<Beat>& image)
-    : sc_module(name), cfg(config), ram(image), bp(cfg.predictors), lines(cfg.lines) {
+    : sc_module(name), cfg(config), ram(image), dc(cfg.dcache_mib), bp(cfg.predictors), lines(cfg.lines) {
+    ram.words.resize((size_t(cfg.ram_mib) << 20) / sizeof(Beat));
     SC_METHOD(tick);
     sensitive << clk.pos();
     dont_initialize();
@@ -309,16 +309,18 @@ uint64_t Core::reserve_ram(State& n, Word addr, bool write, unsigned beats) {
 void Core::advance_bus(State& n, bool ready) {
     const bool refill = s.cache == RefillAddr;
     const bool if_req = cfg.cache ? refill : s.fetch == Send;
-    const bool data_req = s.lsu == LoadAddr;
+    const bool dc_req = s.lsu == DCRead;
+    const bool data_req = s.lsu == LoadAddr || dc_req;
     const bool instr = s.grant == Instr;
     const Word araddr = instr ? (cfg.cache ? s.request & ~Word(15) : s.request) :
-                         s.w.addr + (s.second_word ? 4 : 0);
+                         dc_req ? DCache::aligned(s.w.addr) : s.w.addr + (s.second_word ? 4 : 0);
     const Word timer = cfg.cache ? 0x02000000 : 0xa0000000;
     const bool clint = araddr - timer < 0x300;
     const bool ar = s.grant != None && (instr ? if_req : data_req);
     const bool r = s.owner != None && s.remaining == 1 &&
                    (s.owner == Data || cfg.cache || ready);
-    const bool last = !cfg.cache || s.owner == Data || s.beat == 3;
+    const bool last = s.owner == Data ? s.lsu != DCFill || s.beat == DCache::beats - 1
+                                      : !cfg.cache || s.beat == 3;
     if (s.owner == None && s.grant == None) {
         n.grant = data_req ? Data : if_req ? Instr : None;
     }
@@ -327,7 +329,10 @@ void Core::advance_bus(State& n, bool ready) {
         sample.ar = 1;
         sample.araddr = araddr;
         if (rv64) sample.arsize = instr ? 2 : std::min(2u, s.w.f3() & 3);
-        if (instr && cfg.cache) {
+        if (!instr && dc_req) {
+            sample.arlen = DCache::beats - 1;
+            sample.arsize = 2;
+        } else if (instr && cfg.cache) {
             sample.arlen = 3;
             sample.arsize = 2;
         }
@@ -345,7 +350,7 @@ void Core::advance_bus(State& n, bool ready) {
         } else if (!cfg.cache && !rv64m) {
             n.read_data = ram.read(araddr);
         }
-        if (!instr) n.lsu = LoadData;
+        if (!instr) n.lsu = dc_req ? DCFill : LoadData;
         else if (cfg.cache) n.cache = RefillData;
     }
     if (s.remaining > 1) --n.remaining;
@@ -360,7 +365,22 @@ void Core::advance_bus(State& n, bool ready) {
             ++n.beat;
             n.remaining = cfg.beat_gap;
         }
-        if (s.owner == Data) {
+        if (s.owner == Data && s.lsu == DCFill) {
+            auto& set = dc.sets[s.dc_set];
+            auto& line = set.lines[s.dc_way];
+            line.data[s.beat] = sample.rdata;
+            if (last) {
+                line.base_addr = s.bus_addr;
+                line.valid = true;
+                line.dirty = false;
+                set.next = (s.dc_way + 1) % DCache::ways;
+                ++stats.dc_refills;
+                sample.dc_refill = 1;
+                n.lsu = DCProbe;
+                n.dc_ticks = cfg.dc_latency;
+                n.dc_retry = true;
+            }
+        } else if (s.owner == Data) {
             const bool ld = rv64 && s.w.f3() == 3;
             n.second_word = ld && !s.second_word;
             if (ld) {
@@ -386,6 +406,115 @@ void Core::advance_bus(State& n, bool ready) {
     }
 }
 
+void Core::advance_dcache(State& n) {
+    ++stats.dc_busy;
+    auto& set = dc.sets.at(s.dc_set);
+    const auto& op = s.w;
+    auto writeback = [&](unsigned way) {
+        n.dc_way = way;
+        n.lsu = DCWrite;
+        n.dc_ticks = cfg.dc_latency;
+        n.dc_beat = 0;
+        n.aw_sent = false;
+    };
+    if (s.lsu == DCScan) {
+        for (unsigned i = 0; i < DCache::ways; ++i) {
+            if (set.lines[i].dirty) {
+                writeback(i);
+                return;
+            }
+        }
+        if (s.dc_set + 1 < dc.sets.size()) ++n.dc_set;
+        else {
+            n.w.valid = true;
+            n.lsu = Complete;
+        }
+        return;
+    }
+    if (s.lsu == DCProbe) {
+        if (--n.dc_ticks) return;
+        for (auto& line : set.lines) {
+            if (!line.valid || line.base_addr != DCache::aligned(op.addr)) continue;
+            if (!s.dc_retry) {
+                ++stats.dc_hits;
+                sample.dc_hit = 1;
+            }
+            const unsigned index = (op.addr & (DCache::bytes - 1)) >> 2;
+            if (op.op == Op::Load) {
+                n.w.result = op.f3() == 3 ?
+                    (uint64_t(line.data[index+1]) << 32) | line.data[index] :
+                    load(line.data[index], op.addr, op.f3());
+            } else {
+                // Natural alignment was checked in EX. Drive byte enables
+                // on at most one aligned 64-bit slice of the data array.
+                for (unsigned i = 0; i < (1u << op.f3()); ++i) {
+                    unsigned lane = (op.addr & 3) + i;
+                    auto& word = line.data[index + lane / 4];
+                    unsigned shift = 8 * (lane % 4);
+                    word = (word & ~(0xffu << shift)) | (Beat((op.b >> (8*i)) & 255) << shift);
+                }
+                line.dirty = true;
+            }
+            sample.dc_done = 1;
+            n.w.valid = true;
+            n.lsu = Complete;
+            return;
+        }
+        if (s.dc_retry) throw std::logic_error("D-cache refill lost before retry");
+        sample.dc_miss = 1;
+        ++stats.dc_misses;
+        // No invalidations except reset. Round-robin fills invalid ways first.
+        n.dc_way = set.next;
+        if (set.lines[set.next].dirty) writeback(set.next);
+        else n.lsu = DCRead;
+        return;
+    }
+
+    // DCRead/DCFill use the same arbiter and R port as uncached loads.
+    if (s.lsu == DCRead || s.lsu == DCFill) return;
+    auto& victim = set.lines[s.dc_way];
+    if (s.write_remaining) --n.write_remaining;
+    if (s.lsu == DCWrite) {
+        if (s.dc_ticks && --n.dc_ticks) return;
+        if (!s.aw_sent) {
+            sample.aw = 1;
+            sample.awaddr = victim.base_addr;
+            sample.awsize = 2;
+            sample.awlen = DCache::beats - 1;
+            n.aw_sent = true;
+            if (cfg.split_store) return;
+        }
+        sample.w = 1;
+        sample.data = victim.data[s.dc_beat];
+        sample.mask = 15;
+        if (!s.dc_beat) {
+            // The controller has a single write burst buffer. Reserve the
+            // channel on W0 and the B response after the final beat.
+            const uint64_t tail = uint64_t(DCache::beats - 1) * cfg.beat_gap;
+            n.write_remaining = reserve_ram(n, victim.base_addr, true, DCache::beats) + tail;
+            sample.mem_wr_delay = n.write_remaining;
+            sample.dc_wb = 1;
+            ++stats.dc_writebacks;
+        }
+        if (++n.dc_beat == DCache::beats) {
+            sample.wlast = 1;
+            n.lsu = DCResp;
+        } else n.dc_ticks = cfg.beat_gap;
+    }
+    if (s.lsu == DCResp) {
+        sample.bready = 1;
+        if (s.write_remaining != 1) return;
+        sample.b = sample.bvalid = 1;
+        // The victim stays locked through B, so it also holds the exact
+        // payload that traversed the W channel during the preceding beats.
+        for (unsigned i = 0; i < DCache::beats; ++i)
+            ram.write(victim.base_addr + 4*i, victim.data[i], 15);
+        victim.dirty = false;
+        n.aw_sent = false;
+        n.lsu = op.op == Op::FenceI ? DCScan : DCRead;
+    }
+}
+
 void Core::advance_store(State& n) {
     // Keep address and data stable independently until each handshake.
     const Word addr = s.w.addr + (s.second_word ? 4 : 0);
@@ -401,7 +530,7 @@ void Core::advance_store(State& n) {
         n.aw_sent = true;
     }
     if (s.lsu == StoreReq && !s.w_sent && (!cfg.split_store || s.aw_sent)) {
-        sample.w = 1;
+        sample.w = sample.wlast = 1;
         n.w_sent = true;
         const unsigned lane = addr & 3;
         switch (s.w.f3()) {
@@ -612,6 +741,7 @@ void Core::advance_im_fetch(State& n) {
 void Core::tick() {
     if (reset.read()) {
         s = State{};
+        dc.reset();
         for (auto& e : bp) e.valid = false;
         for (auto& line : lines) line.valid = false;
         status = 0x1800;
@@ -734,8 +864,21 @@ void Core::tick() {
     if (dequeue) {
         n.w = head;
         n.w.valid = !head.memory();
-        if (head.op == Op::Load) n.lsu = LoadAddr;
-        if (head.op == Op::Store) n.lsu = StoreReq;
+        if (cfg.dcache_mib && head.memory() && sram(head.addr)) {
+            p.dc_access = 1;
+            p.dc_addr = head.addr;
+            n.lsu = DCProbe;
+            n.dc_ticks = cfg.dc_latency;
+            n.dc_retry = false;
+            n.dc_set = dc.index(head.addr);
+        } else if (cfg.dcache_mib && head.op == Op::FenceI) {
+            // Clean one set at a time before retiring FENCE.I. The frontend
+            // then drains any older fetch and invalidates its own array.
+            n.w.valid = false;
+            n.lsu = DCScan;
+            n.dc_set = 0;
+        } else if (head.op == Op::Load) n.lsu = LoadAddr;
+        else if (head.op == Op::Store) n.lsu = StoreReq;
         for (unsigned i = 1; i < count; ++i) n.x[i-1] = s.x[i];
         n.x[--count].valid = false;
     }
@@ -757,7 +900,8 @@ void Core::tick() {
     const bool response_ready = s.fetch == Waiting &&
         (rv64m ? s.cache != Response : (!s.f.valid || p.f_ready));
     advance_bus(n, response_ready);
-    advance_store(n);
+    if (s.lsu >= DCProbe) advance_dcache(n);
+    else advance_store(n);
     if constexpr (rv64m) advance_im_fetch(n);
     else advance_fetch(n, response_ready);
     if (branch) train(result, taken);

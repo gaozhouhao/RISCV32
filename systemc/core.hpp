@@ -1,6 +1,7 @@
 #pragma once
 #include "model.hpp"
 #include "memory_timing.hpp"
+#include "dcache.hpp"
 #include <systemc>
 
 namespace rv {
@@ -35,7 +36,8 @@ private:
     };
     enum Fetch { Idle, Send, Waiting };
     enum Fence { Open, Drain, Flush };
-    enum Lsu { Free, LoadAddr, LoadData, StoreReq, StoreResp, Complete };
+    enum Lsu { Free, LoadAddr, LoadData, StoreReq, StoreResp, Complete,
+               DCProbe, DCWrite, DCResp, DCRead, DCFill, DCScan };
     enum Client { None, Data, Instr };
     enum Cache { Lookup, Response, RefillAddr = 3, RefillData };
     struct State {
@@ -51,6 +53,8 @@ private:
         Lsu lsu = Free;
         Client grant = None, owner = None;
         unsigned beat{};
+        unsigned dc_set{}, dc_way{}, dc_ticks{}, dc_beat{};
+        bool dc_retry{};
         uint64_t remaining{}, write_remaining{};
         MemoryPort port;
         bool aw_sent{}, w_sent{}, bvalid{}, second_word{};
@@ -64,6 +68,8 @@ private:
     struct Line { bool valid{}; Word number{}; std::array<Beat, 4> data{}; };
     Config cfg;
     Memory ram;
+    DCache dc;
+    bool sram(Word addr) const { return addr - base < (Word(cfg.ram_mib) << 20); }
     std::vector<Entry> bp;
     std::vector<Line> lines;
     std::array<Word, register_count> regs{};
@@ -78,6 +84,7 @@ private:
     void commit();
     uint64_t reserve_ram(State& next, Word addr, bool write, unsigned beats);
     void advance_bus(State& next, bool response_ready);
+    void advance_dcache(State& next);
     void advance_store(State& next);
     void advance_fetch(State& next, bool response_ready);
     void advance_im_fetch(State& next);

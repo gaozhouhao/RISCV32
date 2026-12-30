@@ -52,7 +52,7 @@ regression64: check64
 
 .PHONY: rv64im check64im regression64im
 rv64im: build/rv64imsc
-check64im: rv64im check-memory
+check64im: rv64im check-memory check-dcache
 	bash tests/check64im.sh
 regression64im: check64im
 	bash tests/regression64im.sh
@@ -70,3 +70,14 @@ replay-icache: check-memory build/icache-replay/Vicache_replay
 	for name in warm patch array rows; do \
 	    build/icache-replay/Vicache_replay +trace=build/memory/$$name.bus || exit 1; \
 	done
+
+.PHONY: check-dcache check-capacity check-workloads mcf-test
+check-dcache: rv64im
+	python3 tests/check_dcache.py
+check-capacity: rv64im
+	python3 tests/check_dcache.py --capacity
+check-workloads: rv64im
+	python3 workloads/run.py io
+	python3 workloads/run.py bzip2
+mcf-test: rv64im
+	python3 workloads/run.py 429.mcf

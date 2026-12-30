@@ -2,7 +2,7 @@
 #include "model.hpp"
 
 namespace rv {
-// A service reservation is made at AR or the later of AW and W. The core
+// A service reservation is made at AR or the later of AW and the first W. The core
 // already limits the input buffers to one read burst and one write. Only
 // timing is booked here. The backing RAM is accessed on the response edge.
 struct MemoryPort {
@@ -22,8 +22,8 @@ struct MemoryPort {
         const unsigned base_delay = write ? cfg.write_latency : cfg.latency;
         if (!cfg.dram) return {base_delay, 0, Fixed};
 
-        // Single non-interleaved channel, open-page policy. One 16 B
-        // aligned I-cache refill fits in a single bank and row.
+        // Single non-interleaved channel, open-page policy. Aligned I-cache
+        // and D-cache bursts each fit in a single bank and row.
         const unsigned page = (addr - base) / row_bytes;
         auto& active = open[page % banks];
         const Row event = !active ? Empty : active == page + 1 ? Hit : Conflict;

@@ -22,6 +22,8 @@ constexpr Field fields[] = {
     FIELD(mepc), FIELD(mcause), FIELD(mcycle), FIELD(mcycleh),
 #ifdef NPC_RV64M
     FIELD(if_accept), FIELD(if_hit), FIELD(if_miss), FIELD(if_response), FIELD(if_pc), FIELD(if_drop),
+    FIELD(dc_access), FIELD(dc_addr), FIELD(dc_hit), FIELD(dc_miss), FIELD(dc_done),
+    FIELD(dc_wb), FIELD(dc_refill), FIELD(awlen), FIELD(wlast),
     FIELD(if_data), FIELD(if_take),
     FIELD(mem_rd_delay), FIELD(mem_rd_wait), FIELD(mem_rd_row),
     FIELD(mem_wr_delay), FIELD(mem_wr_wait), FIELD(mem_wr_row),
@@ -48,12 +50,12 @@ bool compare(uint64_t cycle, const Sample& sc, const Sample& rtl) {
 }
 #endif
 
-std::vector<Beat> read_image(const std::string& path) {
+std::vector<Beat> read_image(const std::string& path, size_t capacity) {
     std::ifstream file(path, std::ios::binary | std::ios::ate);
     auto size = file.tellg();
-    if (size <= 0 || size > ram_bytes) throw std::runtime_error("invalid image: " + path);
+    if (size <= 0 || uint64_t(size) > capacity) throw std::runtime_error("invalid image: " + path);
     file.seekg(0);
-    std::vector<Beat> image(ram_bytes / 4);
+    std::vector<Beat> image(rv64m ? (size_t(size) + 3) / 4 : capacity / 4);
     for (std::streamoff i = 0; i < size; ++i) {
         int byte = file.get();
         if (byte == EOF) throw std::runtime_error("short image read");
@@ -62,8 +64,8 @@ std::vector<Beat> read_image(const std::string& path) {
     return image;
 }
 
-unsigned number(const char* arg) {
-    unsigned value;
+template<class T = unsigned> T number(const char* arg) {
+    T value;
     const char* end = arg + std::char_traits<char>::length(arg);
     auto result = std::from_chars(arg, end, value);
     if (result.ec != std::errc{} || result.ptr != end)
@@ -87,6 +89,9 @@ void report(const Core& cpu, const char* verdict) {
     if constexpr (rv64m)
         std::cout << " mul=" << s.multiplies << " div_rem=" << s.divides
                   << " full_stalls=" << s.full_stalls << " div_stalls=" << s.div_stalls
+                  << " dc_hits=" << s.dc_hits << " dc_misses=" << s.dc_misses
+                  << " dc_refills=" << s.dc_refills << " dc_writebacks=" << s.dc_writebacks
+                  << " dc_busy=" << s.dc_busy
                   << " mem_reads=" << s.mem_reads << " mem_writes=" << s.mem_writes
                   << " mem_wait=" << s.mem_wait << " row_hits=" << s.row_hits
                   << " row_empty=" << s.row_empty << " row_conflicts=" << s.row_conflicts;
@@ -101,7 +106,7 @@ int sc_main(int argc, char** argv) try {
 #ifdef REF_YSYXSOC
     cfg.cache = true;
 #endif
-    unsigned limit = 10000000;
+    uint64_t limit = 10000000;
     bool read_set = false, write_set = false, row_options = false;
     std::string path, trace;
     for (int i = 1; i < argc; ++i) {
@@ -109,6 +114,10 @@ int sc_main(int argc, char** argv) try {
         if (key == "--cache") cfg.cache = true;
         else if (key == "--split-store") cfg.split_store = true;
         else if (rv64m && key == "--ysyx-icache") cfg.cache = cfg.ysyx_icache = true;
+        else if (rv64m && key == "--dcache") cfg.dcache_mib = 4;
+        else if (rv64m && key == "--dcache-mib" && i + 1 < argc) cfg.dcache_mib = number(argv[++i]);
+        else if (rv64m && key == "--dc-latency" && i + 1 < argc) cfg.dc_latency = number(argv[++i]);
+        else if (rv64m && key == "--ram-mib" && i + 1 < argc) cfg.ram_mib = number(argv[++i]);
         else if (rv64m && key == "--memory" && i + 1 < argc) {
             std::string mode = argv[++i];
             if (mode != "dram" && mode != "fixed")
@@ -131,11 +140,17 @@ int sc_main(int argc, char** argv) try {
             if (key == "--turnaround") cfg.turnaround = cycles;
         } else if (key == "--lines" && i + 1 < argc) cfg.lines = number(argv[++i]);
         else if (key == "--bp" && i + 1 < argc) cfg.predictors = number(argv[++i]);
-        else if (key == "--max" && i + 1 < argc) limit = number(argv[++i]);
+        else if (key == "--max" && i + 1 < argc) limit = number<uint64_t>(argv[++i]);
         else if (key == "--trace" && i + 1 < argc) trace = argv[++i];
         else if (key[0] != '-' && path.empty()) path = key;
         else throw std::runtime_error("unknown or incomplete argument: " + key);
     }
+    if (!cfg.ram_mib || cfg.ram_mib > 2048)
+        throw std::runtime_error("--ram-mib must be between 1 and 2048");
+    if ((cfg.dcache_mib & (cfg.dcache_mib - 1)) || cfg.dcache_mib > 64)
+        throw std::runtime_error("--dcache-mib must be 0 or a power of two up to 64");
+    if (cfg.dc_latency < 2 || (!cfg.dcache_mib && cfg.dc_latency != 8))
+        throw std::runtime_error("--dc-latency requires a D-cache and at least 2 cycles");
     if (cfg.dram) {
         if (!read_set) cfg.latency = 40;
         if (!write_set) cfg.write_latency = 40;
@@ -147,10 +162,11 @@ int sc_main(int argc, char** argv) try {
     if (!cfg.latency || !cfg.write_latency || !cfg.beat_gap)
         throw std::runtime_error("read/write latency and beat gap must be positive");
     if (path.empty() || !limit || !cfg.lines ||
-        (!cfg.cache && (cfg.lines != 4 || cfg.beat_gap != 1 ||
+        (!cfg.cache && (cfg.lines != 4 || (!cfg.dcache_mib && cfg.beat_gap != 1) ||
                         (!rv64m && (cfg.split_store || cfg.latency != 1)))))
         throw std::runtime_error(rv64m ?
             "usage: IMAGE.bin [--cache | --ysyx-icache] [--lines N] [--memory fixed|dram] "
+            "[--dcache | --dcache-mib N] [--dc-latency N] [--ram-mib N] "
             "[--latency N] [--write-latency N] [--beat-gap N] [--split-store] "
             "[--activate N --precharge N --turnaround N] [--bp N] [--max N] [--trace FILE]" :
             "usage: IMAGE.bin [--cache --latency N --lines N --split-store] [--bp N] [--max N] [--trace FILE]");
@@ -161,7 +177,7 @@ int sc_main(int argc, char** argv) try {
     if (cfg.cache) throw std::runtime_error("use the cache reference binary");
 #endif
 #endif
-    auto image = read_image(path);
+    auto image = read_image(path, size_t(cfg.ram_mib) << 20);
     std::ofstream csv;
     if (!trace.empty()) {
         if (std::filesystem::exists(trace) && std::filesystem::equivalent(trace, path))
