@@ -20,7 +20,12 @@ public:
 private:
     enum class Op { Alu, Imm, Lui, Auipc, Jal, Jalr, Branch, Load, Store,
                     Mul, Div, Csr, Mret, FenceI, Trap, Nop };
+    struct Direction {
+        uint16_t index{};
+        bool conditional{}, taken{}; // BTB-recognized branch and its predicted direction
+    };
     struct Slot {
+        Direction direction;
         bool valid{}, write{}, csr_write{}, use1{}, use2{}, word_op{}, btb_hit{};
         Op op = Op::Nop;
         Beat inst{};
@@ -53,6 +58,8 @@ private:
         std::array<Slot, rv64m ? 4 : 1> x{};
         Word fetch_pc = base, request = base, predicted{};
         bool predicted_hit{};
+        Direction fetch_direction;
+        uint32_t ghr{}, resolved_ghr{};
         Fetch fetch = Idle;
         bool stale{}, exception_pending{}, trap_pending{}, fence_pending{}, flush_done{};
         Fence fence = Open;
@@ -83,6 +90,9 @@ private:
     L1Data l1;
     bool sram(Word addr) const { return addr - base < (Word(cfg.ram_mib) << 20); }
     std::vector<Entry> bp;
+    std::vector<uint8_t> pht;
+    unsigned index_bits{};
+    uint32_t history_mask{};
     std::vector<Line> lines;
     std::array<Word, register_count> regs{};
     Word status = 0x1800, tvec{}, epc{}, cause{};
@@ -90,7 +100,8 @@ private:
 
     static Slot decode(Word pc, Beat inst, Word pred);
     static Slot execute(Slot d, Word a, Word b, bool& taken);
-    struct Prediction { Word next; bool hit; };
+    struct Prediction { Word next; bool hit; Direction direction; };
+    void advance_history(State& next, bool branch, bool taken) const;
     Prediction predict(Word pc) const;
     void train(const Slot& x, bool taken);
     Word csr_read(Word addr) const;
@@ -105,7 +116,7 @@ private:
     void advance_l1_miss(State& next);
     void advance_store(State& next);
     void advance_fetch(State& next, bool response_ready);
-    void advance_im_fetch(State& next, bool predicted_hit);
+    void advance_im_fetch(State& next, const Prediction& prediction);
     void tick();
 };
 } // namespace rv

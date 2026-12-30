@@ -52,7 +52,7 @@ regression64: check64
 
 .PHONY: rv64im check64im regression64im
 rv64im: build/rv64imsc
-check64im: rv64im check-memory check-dcache check-interval check-l1d check-btb check-jal
+check64im: rv64im check-memory check-dcache check-interval check-l1d check-btb check-jal check-gshare
 	bash tests/check64im.sh
 regression64im: check64im
 	bash tests/regression64im.sh
@@ -99,6 +99,12 @@ check-jal: rv64im
 	python3 tests/check_jal.py
 bench-jal: rv64im
 	python3 -B workloads/bench/run.py --jal --jobs $(BENCH_JOBS)
+
+.PHONY: check-gshare bench-gshare
+check-gshare: rv64im
+	python3 -B tests/check_gshare.py
+bench-gshare: rv64im
+	python3 -B workloads/bench/gshare.py --jobs $(BENCH_JOBS)
 
 BENCH_JOBS ?= 3
 check-interval: rv64im

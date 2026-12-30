@@ -1,0 +1,99 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>RV64IM · Gshare 预测实验</title>
+<style>
+*{box-sizing:border-box} body{margin:0;color:#1a3041;background:#f3f6f7;font:15px/1.55 system-ui,sans-serif;font-variant-numeric:tabular-nums}
+main{max-width:1080px;margin:auto;padding:32px 20px} h1,h2,p{margin:0 0 10px}h1{font-size:30px;letter-spacing:-.02em}h2{font-size:18px}
+small,p{color:#526679}small{font-size:13px}header,nav,.strip{display:flex;gap:12px;align-items:center;flex-wrap:wrap;justify-content:space-between}
+section,.strip{background:white;border:1px solid #dce3e7;border-radius:16px;margin:16px 0;padding:20px}
+.strip{background:#183245;color:white;border:0}.strip small{color:#c9d9e4}.strip strong{display:block;font-size:22px}
+select,button{cursor:pointer;font:inherit;color:inherit;border-radius:7px}select{background:white;padding:7px;border:1px solid #c5d0d5}
+button{width:100%;min-height:44px;border:0;font-weight:600}button[aria-pressed=true]{outline:2px solid #183245;outline-offset:1px}
+button:focus-visible{outline:3px dashed #0755aa}nav{margin-bottom:10px}.scroll{overflow:auto}
+table{border-spacing:6px;width:100%;text-align:center;white-space:nowrap}th{font-size:14px;font-weight:600}
+#map td{width:15%;min-width:88px}#map th:first-child{min-width:65px}#map th small{display:block;font-weight:400}
+#detail{border-spacing:0;text-align:right}#detail td,#detail th{padding:7px 12px;border-bottom:1px solid #edf1f4}
+#detail tr>*:first-child{text-align:left}#detail tr>*:last-child{color:#134f55;font-weight:600}
+#note{font-size:14px;margin:10px 0 0}b{color:#00745f}aside{padding:2px 4px;color:#526679;font-size:14px}
+@media(max-width:640px){main{padding:16px 10px}section,.strip{padding:12px}.strip div{width:46%}.strip strong{font-size:18px}h1{font-size:25px}}
+</style>
+<main>
+<header>
+<div><small>RV64IM &nbsp; / &nbsp; SYSTEMC &nbsp; / &nbsp; 逐周期仿真</small><h1>Gshare 的历史长度与表容量</h1></div>
+<label>工作负载 &nbsp;<select id="program"><option value="total">五项合计</option>
+<option value="bzip2">bzip2</option><option value="sjeng">Sjeng</option><option value="glpk">GLPK</option>
+<option value="lua">Lua</option><option value="x264">x264</option></select></label>
+</header>
+<p>保持 512 项共享 BTB 和 JAL 预测，JALR 仍全部重定向。每个方向计数器占 2 位。</p>
+<div class="strip" id="summary"></div>
+<section>
+<nav><h2>全局历史位数 × PHT 项数</h2>
+<label>显示 &nbsp;<select id="metric">
+<option value="ipc_gain_pct">相对基线的 IPC 变化</option><option value="ipc">IPC</option>
+<option value="accuracy_pct">条件分支准确率</option><option value="branch_mpki">条件分支 MPKI</option>
+<option value="refill">取指回填等待周期</option></select></label></nav>
+<div class="scroll"><table id="map"></table></div>
+<p id="note">颜色与当前负载的基线比较。<b>绿色代表改善</b>，橙色代表退化。选择任一格查看下方的周期明细。0 位历史只按 PC 索引。</p>
+</section>
+<section>
+<h2 id="choice"></h2>
+<div class="scroll"><table id="detail"></table></div>
+<p id="note2"></p>
+</section>
+<aside>基线使用随 BTB 表项分配的两位计数器。准确率按全部已解析条件分支的下一 PC 计算，包含 BTB 未命中。五项合计使用总提交数除以总周期。长历史按索引位宽分段异或折叠。表容量只计计数位。所有配置都假设取指级可在一拍内完成并行查询，尚未验证物理时序。五个程序取自开源整数工作负载，结果不能折算为 SPEC 分数。</aside>
+</main>
+<script>
+const data=__DATA__;
+const el=id=>document.getElementById(id);
+const int=x=>x.toLocaleString('en-US');
+const signed=(x,digits=0)=>(x>0?'+':'')+(digits?x.toFixed(digits):int(x));
+const fmt=(k,x)=>({accuracy_pct:x.toFixed(3)+'%',ipc_gain_pct:signed(x,3)+'%',ipc:x.toFixed(5),
+    branch_mpki:x.toFixed(3)})[k]??int(x);
+const capacity=n=>n<4096?n/4+' B':n/4096+' KiB';
+let selected;
+function render(reset){
+  const [base,...rows]=data[el('program').value], metric=el('metric').value;
+  const entries=[...new Set(rows.map(r=>r.pht))], histories=[...new Set(rows.map(r=>r.ghr))];
+  const best=rows.reduce((a,b)=>a.ipc>=b.ipc?a:b);
+  if(reset)selected=best;
+  const pick=(h,n)=>rows.find(r=>r.ghr===h&&r.pht===n);
+  const delta=r=>(r[metric]-base[metric])*(metric==='branch_mpki'||metric==='refill'?-1:1);
+  const scale=Math.max(...rows.map(r=>Math.abs(delta(r))))||1;
+  const box=(label,value)=>`<div><small>${label}</small><strong>${value}</strong></div>`;
+  el('summary').innerHTML=box('基线 IPC',fmt('ipc',base.ipc))+box('基线准确率',fmt('accuracy_pct',base.accuracy_pct))+
+    box('扫描内最高 IPC',fmt('ipc',best.ipc))+box('对应历史与表项',`${best.ghr} 位 · ${int(best.pht)} 项`);
+  function cell(h,n){
+    const r=pick(h,n), diff=delta(r);
+    const color=diff>=0?'16,166,135':'233,121,45';
+    const bg=`rgba(${color},${0.05+0.48*Math.sqrt(Math.abs(diff)/scale)})`;
+    return `<td><button style="background:${bg}" data-h="${h}" data-n="${n}" aria-pressed="${r===selected}"
+      aria-label="${h} 位历史，${n} 项，${fmt(metric,r[metric])}">${fmt(metric,r[metric])}</button></td>`;
+  }
+  el('map').innerHTML='<tr><th>历史</th>'+entries.map(n=>`<th>${int(n)}<small>${capacity(n)}</small></th>`).join('')+'</tr>'+
+    histories.map(h=>`<tr><th>${h} 位</th>${entries.map(n=>cell(h,n)).join('')}</tr>`).join('');
+  el('map').onclick=e=>{
+    if(e.target.tagName!=='BUTTON')return;
+    el('map').querySelector('[aria-pressed=true]').setAttribute('aria-pressed','false');
+    e.target.setAttribute('aria-pressed','true');
+    selected=pick(+e.target.dataset.h,+e.target.dataset.n);
+    details();
+  };
+  function details(){
+    const r=selected, pc=pick(0,r.pht);
+    el('choice').textContent=`${r.ghr} 位历史 · ${int(r.pht)} 项 PHT · ${capacity(r.pht)}`;
+    const fields={ipc:'IPC',ipc_gain_pct:'IPC 变化',accuracy_pct:'条件分支准确率',branch_mpki:'条件分支 MPKI',
+      mispred:'条件分支误预测',branch_recovery:'分支恢复周期',misses:'I-cache 未命中',refill:'回填等待周期',
+      jump_recovery:'跳转恢复周期',cycles:'总周期'};
+    el('detail').innerHTML='<tr><th>指标</th><th>原预测器</th><th>同容量 0 位</th><th>所选配置</th></tr>'+
+      Object.entries(fields).map(([k,v])=>`<tr><td>${v}</td>${[base,pc,r].map(x=>`<td>${fmt(k,x[k])}</td>`).join('')}</tr>`).join('');
+    el('note2').textContent=`${int(r.retired)} 条提交指令，${int(r.branches)} 条条件分支，${int(r.jumps-r.jal)} 条 JALR。相对原预测器，分支恢复用时变化 ${signed(r.branch_recovery-base.branch_recovery)} 拍，回填等待变化 ${signed(r.refill-base.refill)} 拍。`;
+  }
+  details();
+}
+el('program').onchange=()=>render(true);
+el('metric').onchange=()=>render(false);
+render(true);
+</script>
+</html>

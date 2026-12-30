@@ -29,6 +29,7 @@ constexpr Field fields[] = {
     FIELD(l2_hit), FIELD(l2_miss), FIELD(l2_wb), FIELD(l2_refill), FIELD(l2_wb_probe),
     FIELD(if_data), FIELD(if_take),
     FIELD(br_resolve), FIELD(br_btb_hit), FIELD(br_mispred),
+    FIELD(ghr), FIELD(resolved_ghr), FIELD(pht_index), FIELD(br_index), FIELD(br_taken), FIELD(br_pred_taken),
     FIELD(jal_resolve), FIELD(jal_btb_hit), FIELD(jalr_resolve),
     FIELD(mem_rd_delay), FIELD(mem_rd_wait), FIELD(mem_rd_row),
     FIELD(mem_wr_delay), FIELD(mem_wr_wait), FIELD(mem_wr_row),
@@ -94,6 +95,7 @@ void report(const Core& cpu, const char* verdict) {
     if constexpr (rv64m)
         std::cout << " btb_hits=" << s.btb_hits << " btb_hit_mispred=" << s.btb_hit_mispred
                   << " jal=" << s.jal << " returns=" << s.returns
+                  << " direction_misses=" << s.direction_misses
                   << " jal_btb_hits=" << s.jal_btb_hits << " jal_redirects=" << s.jal_redirects
                   << " mul=" << s.multiplies << " div_rem=" << s.divides
                   << " full_stalls=" << s.full_stalls << " div_stalls=" << s.div_stalls
@@ -131,6 +133,14 @@ int sc_main(int argc, char** argv) try {
         else if (rv64m && key == "--ysyx-icache") cfg.cache = cfg.ysyx_icache = true;
         else if (rv64m && key == "--roi") roi = true;
         else if (rv64m && key == "--no-jal-btb") cfg.jal_btb = false;
+        else if (rv64m && key == "--gshare") cfg.gshare = true;
+        else if (rv64m && key == "--ghr" && i + 1 < argc) {
+            cfg.gshare = true;
+            cfg.history_bits = number(argv[++i]);
+        } else if (rv64m && key == "--pht" && i + 1 < argc) {
+            cfg.gshare = true;
+            cfg.pht_entries = number(argv[++i]);
+        }
         else if (rv64m && key == "--dcache") cfg.dcache_mib = 4;
         else if (rv64m && key == "--l1d") cfg.l1d = true;
         else if (rv64m && key == "--l1d-blocking") cfg.l1d = cfg.l1_blocking = true;
@@ -171,6 +181,12 @@ int sc_main(int argc, char** argv) try {
         if (explicit_size) throw std::runtime_error("--l1d requires a nonzero L2 size");
         cfg.dcache_mib = 4;
     }
+    if (cfg.gshare && !cfg.predictors)
+        throw std::runtime_error("Gshare requires a nonzero BTB");
+    if (cfg.history_bits > 32)
+        throw std::runtime_error("--ghr must be between 0 and 32");
+    if (cfg.pht_entries < 2 || cfg.pht_entries > 65536 || (cfg.pht_entries & (cfg.pht_entries - 1)))
+        throw std::runtime_error("--pht must be a power of two between 2 and 65536");
     if (!cfg.ram_mib || cfg.ram_mib > 2048)
         throw std::runtime_error("--ram-mib must be between 1 and 2048");
     if ((cfg.dcache_mib & (cfg.dcache_mib - 1)) || cfg.dcache_mib > 64)
@@ -194,7 +210,8 @@ int sc_main(int argc, char** argv) try {
             "usage: IMAGE.bin [--cache | --ysyx-icache] [--lines N] [--memory fixed|dram] "
             "[--l1d | --l1d-blocking] [--dcache | --dcache-mib N] [--dc-latency N] [--ram-mib N] [--roi] "
             "[--latency N] [--write-latency N] [--beat-gap N] [--split-store] "
-            "[--activate N --precharge N --turnaround N] [--bp N] [--no-jal-btb] [--max N] [--trace FILE]" :
+            "[--activate N --precharge N --turnaround N] [--bp N] [--no-jal-btb] "
+            "[--gshare] [--ghr N] [--pht N] [--max N] [--trace FILE]" :
             "usage: IMAGE.bin [--cache --latency N --lines N --split-store] [--bp N] [--max N] [--trace FILE]");
 #ifdef LOCKSTEP
     if (cfg.predictors != 32 || cfg.lines != 4)

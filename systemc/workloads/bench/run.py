@@ -31,7 +31,7 @@ def values(line):
     return dict(item.split("=") for item in line.decode().split()[1:])
 
 
-def measure(task):
+def measure(task, gshare=None):
     name, variant = task
     path = OUT / name
     hierarchy = variant not in CASES
@@ -46,6 +46,9 @@ def measure(task):
     # Keep all previous experiments on their original conditional-only BTB.
     if variant != "jal_on":
         args.append("--no-jal-btb")
+    if gshare is not None:
+        history, entries = gshare
+        args += ["--gshare", "--ghr", str(history), "--pht", str(entries)]
     raw = subprocess.check_output(args)
     region, _, rest = raw.partition(b"\n")
     uart, _, verdict = rest.removesuffix(b"\n").rpartition(b"\n")
@@ -81,7 +84,8 @@ def measure(task):
             raise ValueError(f"{task} jump accounting mismatch")
     full = values(verdict)
     ipc = count/cycles
-    print(f"{name:6s} {variant:6s} {count:9d} inst {cycles:9d} cycles {ipc:.5f} IPC OK", flush=True)
+    label = variant if gshare is None else f"h{history}_p{entries}"
+    print(f"{name:6s} {label:6s} {count:9d} inst {cycles:9d} cycles {ipc:.5f} IPC OK", flush=True)
     return dict(program=name, variant=variant, ipc=f"{ipc:.7f}", **s,
                 i_mpki=f"{1000*s['misses']/count:.4f}", d_mpki=f"{1000*s['dc_misses']/count:.4f}",
                 branch_mpki=f"{1000*s['mispred']/count:.4f}",

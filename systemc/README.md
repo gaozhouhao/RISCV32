@@ -20,6 +20,8 @@
 
 RV64IM 默认由条件分支与 JAL 共享 512 项直接映射 BTB，JALR 仍在执行时重定向。`make bench-jal` 比较 JAL 预测开关，`make bench-btb` 复现仅预测条件分支时的六组容量实验。用 `make check-jal check-btb` 验证冲突和预测行为。详见 [分支预测实验](BTB.md)。
 
+RV64IM 可用 `--gshare --ghr 12 --pht 8192` 试验独立的方向表。`make check-gshare` 逐拍检查历史恢复与计数器，`make bench-gshare` 扫描历史长度和 PHT 容量。详见 [Gshare 实验](GSHARE.md)。
+
 ## RV64IM 执行单元
 
 ```bash
@@ -133,6 +135,9 @@ build/rv32sc build/cache/pipeline.bin --cache --latency 8
 | `--ram-mib N` | 仅 RV64IM，将物理 RAM 设为 1 至 2048 MiB，需与镜像链接地址和栈位置匹配 |
 | `--bp N` | [BTB](BTB.md) 项数，RV64IM 默认 512，RV32E 与 RV64I 默认 32。0 关闭预测 |
 | `--no-jal-btb` | 仅 RV64IM。关闭 JAL 预测，保留条件分支预测 |
+| `--gshare` | 仅 RV64IM。启用独立两位方向表，需要非零 BTB。默认关闭 |
+| `--ghr N` | 启用 Gshare，历史 0 至 32 位，缺省 8。0 只用 PC 索引 |
+| `--pht N` | 启用 Gshare，方向表 2 至 65536 项，要求 2 的幂，缺省 4096 |
 | `--split-store` | 外部 RAM 先接收 AW，下一拍接收 W，RV32E 可复现写通道死锁，RV64 验证分拍完成 |
 | `--max N` | 最大执行周期，默认 10000000 |
 | `--trace FILE` | 将逐拍信号写入 CSV，会覆盖同名文件 |

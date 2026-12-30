@@ -59,7 +59,10 @@ bool serial(Word addr) { return (addr >> 12) == 0x10000; }
 } // namespace
 
 Core::Core(sc_core::sc_module_name name, Config config, const std::vector<Beat>& image)
-    : sc_module(name), cfg(config), ram(image), dc(cfg.dcache_mib), bp(cfg.predictors), lines(cfg.lines) {
+    : sc_module(name), cfg(config), ram(image), dc(cfg.dcache_mib), bp(cfg.predictors),
+      pht(cfg.gshare ? cfg.pht_entries : 0, 1), lines(cfg.lines) {
+    for (auto n = pht.size(); n > 1; n >>= 1) ++index_bits;
+    history_mask = (uint64_t{1} << cfg.history_bits) - 1;
     ram.words.resize((size_t(cfg.ram_mib) << 20) / sizeof(Beat));
     SC_METHOD(tick);
     sensitive << clk.pos();
@@ -224,22 +227,61 @@ Core::Slot Core::execute(Slot u, Word a, Word b, bool& taken) {
 }
 
 Core::Prediction Core::predict(Word pc) const {
+    Direction dir;
+    if (cfg.gshare) {
+        // Read in parallel with the BTB. Fold longer histories in index-sized chunks.
+        uint32_t index = pc >> 2;
+        for (uint32_t bits = s.ghr; bits; bits >>= index_bits) index ^= bits;
+        dir.index = index & (pht.size() - 1);
+    }
     if (!bp.empty()) {
         const auto& e = bp[(pc >> 2) % bp.size()];
-        if (e.valid && e.pc == pc)
-            return {(e.direct_jump || e.count >= 2) ? e.target : pc + 4, true};
+        if (e.valid && e.pc == pc) {
+            dir.conditional = !e.direct_jump;
+            dir.taken = dir.conditional && (cfg.gshare ? pht[dir.index] >= 2 : e.count >= 2);
+            return {(e.direct_jump || dir.taken) ? e.target : pc + 4, true, dir};
+        }
     }
-    return {pc + 4, false};
+    return {pc + 4, false, dir};
+}
+
+void Core::advance_history(State& n, bool branch, bool taken) const {
+    if (s.fence == Flush) {
+        n.ghr = n.resolved_ghr = 0;
+        return;
+    }
+    auto append = [this](uint32_t history, bool bit) {
+        return ((history << 1) | bit) & history_mask;
+    };
+    if (branch) n.resolved_ghr = append(s.resolved_ghr, taken);
+    // Reconstruct from at most three live predictions, in age order. Kills
+    // remove wrong-path bits. A held request contributes exactly once. A
+    // branch missing the BTB only becomes visible at resolution.
+    n.ghr = n.resolved_ghr;
+    auto replay = [&](const Direction& d) {
+        if (d.conditional) n.ghr = append(n.ghr, d.taken);
+    };
+    if (n.d.valid) replay(n.d.direction);
+    if (n.f.valid) replay(n.f.direction);
+    if (n.fetch != Idle && !n.stale) replay(n.fetch_direction);
 }
 
 void Core::train(const Slot& x, bool taken) {
     if (bp.empty()) return;
     auto& e = bp[(x.pc >> 2) % bp.size()];
+    // Use the original lookup index even on a BTB miss. The IF read
+    // precedes this update on a same-edge collision.
+    if (cfg.gshare && x.op == Op::Branch) {
+        auto& counter = pht[x.direction.index];
+        if (taken && counter < 3) ++counter;
+        if (!taken && counter) --counter;
+    }
     // One shared entry per index. An unconditional jump never uses or
     // changes a conditional counter belonging to another instruction.
     if (x.op == Op::Jal) {
         e = {true, x.pc, x.next, 0, true};
     } else if (e.valid && e.pc == x.pc && !e.direct_jump) {
+        if (cfg.gshare) return;
         if (taken && e.count < 3) ++e.count;
         if (!taken && e.count) --e.count;
     } else if (taken) {
@@ -817,7 +859,7 @@ void Core::advance_fetch(State& n, bool ready) {
 // RV64IM: a registered response between the synchronous I-cache and IF/ID.
 // An accepted request owns that slot until it is consumed or discarded.
 // At most one outstanding miss (or one uncached request) can own the port.
-void Core::advance_im_fetch(State& n, bool predicted_hit) {
+void Core::advance_im_fetch(State& n, const Prediction& prediction) {
     const bool response = s.cache == Response;
     const bool outstanding = s.fetch != Idle && !response;
     const bool fence = s.w.valid && s.w.op == Op::FenceI;
@@ -853,6 +895,7 @@ void Core::advance_im_fetch(State& n, bool predicted_hit) {
             if (n.f.valid) return; // hold data, PC and prediction under backpressure
             n.f = decode(s.request, s.cache_data, s.predicted);
             n.f.btb_hit = s.predicted_hit;
+            n.f.direction = s.fetch_direction;
             if (s.exception_pending) {
                 n.f.op = Op::Trap;
                 n.f.cause = (s.request & 3) ? 0 : 1;
@@ -885,7 +928,8 @@ void Core::advance_im_fetch(State& n, bool predicted_hit) {
     sample.if_accept = 1;
     // Preserve the lookup at acceptance, even if a later update aliases it
     // while the request waits for a refill or a free decoder slot.
-    n.predicted_hit = predicted_hit;
+    n.predicted_hit = prediction.hit;
+    n.fetch_direction = prediction.direction;
     n.request = s.fetch_pc;
     n.predicted = sample.prediction;
     n.fetch_pc = sample.prediction;
@@ -917,6 +961,7 @@ void Core::tick() {
     if (reset.read()) {
         s = State{};
         dc.reset();
+        std::fill(pht.begin(), pht.end(), 1); // weakly not taken
         if (cfg.l1d) l1.reset();
         for (auto& e : bp) e.valid = false;
         for (auto& line : lines) line.valid = false;
@@ -934,6 +979,9 @@ void Core::tick() {
     p.fetch_pc = s.fetch_pc;
     const auto prediction = predict(s.fetch_pc);
     p.prediction = prediction.next;
+    p.ghr = s.ghr;
+    p.resolved_ghr = s.resolved_ghr;
+    p.pht_index = prediction.direction.index;
     p.if_state = s.fetch;
     p.stale = s.stale;
     p.fence_state = s.fence;
@@ -1128,8 +1176,10 @@ void Core::tick() {
     advance_bus(n, response_ready);
     if (s.lsu >= DCProbe) advance_dcache(n);
     else advance_store(n);
-    if constexpr (rv64m) advance_im_fetch(n, prediction.hit);
-    else advance_fetch(n, response_ready);
+    if constexpr (rv64m) {
+        advance_im_fetch(n, prediction);
+        if (cfg.gshare) advance_history(n, branch, taken);
+    } else advance_fetch(n, response_ready);
     if (branch || (jal && predict_jal)) train(result, taken);
     commit();
     if (!(rv64 && w.valid && w.csr_write && (w.inst >> 20) == 0xb00)) ++counter;
@@ -1142,6 +1192,10 @@ void Core::tick() {
         p.br_resolve = branch;
         p.br_btb_hit = branch && result.btb_hit;
         p.br_mispred = miss;
+        p.br_index = branch ? result.direction.index : 0;
+        p.br_taken = branch && taken;
+        p.br_pred_taken = branch && result.direction.taken;
+        stats.direction_misses += p.br_taken != p.br_pred_taken;
         stats.btb_hits += p.br_btb_hit;
         stats.btb_hit_mispred += miss && result.btb_hit;
         p.jal_resolve = jal;
