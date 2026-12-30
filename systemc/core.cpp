@@ -223,12 +223,12 @@ Core::Slot Core::execute(Slot u, Word a, Word b, bool& taken) {
     return u;
 }
 
-Word Core::predict(Word pc) const {
+Core::Prediction Core::predict(Word pc) const {
     if (!bp.empty()) {
         const auto& e = bp[(pc >> 2) % bp.size()];
-        if (e.valid && e.pc == pc && e.count >= 2) return e.target;
+        if (e.valid && e.pc == pc) return {e.count >= 2 ? e.target : pc + 4, true};
     }
-    return pc + 4;
+    return {pc + 4, false};
 }
 
 void Core::train(const Slot& x, bool taken) {
@@ -812,7 +812,7 @@ void Core::advance_fetch(State& n, bool ready) {
 // RV64IM: a registered response between the synchronous I-cache and IF/ID.
 // An accepted request owns that slot until it is consumed or discarded.
 // At most one outstanding miss (or one uncached request) can own the port.
-void Core::advance_im_fetch(State& n) {
+void Core::advance_im_fetch(State& n, bool predicted_hit) {
     const bool response = s.cache == Response;
     const bool outstanding = s.fetch != Idle && !response;
     const bool fence = s.w.valid && s.w.op == Op::FenceI;
@@ -847,6 +847,7 @@ void Core::advance_im_fetch(State& n) {
         } else {
             if (n.f.valid) return; // hold data, PC and prediction under backpressure
             n.f = decode(s.request, s.cache_data, s.predicted);
+            n.f.btb_hit = s.predicted_hit;
             if (s.exception_pending) {
                 n.f.op = Op::Trap;
                 n.f.cause = (s.request & 3) ? 0 : 1;
@@ -877,6 +878,9 @@ void Core::advance_im_fetch(State& n) {
     // PC advances only on acceptance. A hit registers exactly one word;
     // the old response may advance to IF/ID on this same clock edge.
     sample.if_accept = 1;
+    // Preserve the lookup at acceptance, even if a later update aliases it
+    // while the request waits for a refill or a free decoder slot.
+    n.predicted_hit = predicted_hit;
     n.request = s.fetch_pc;
     n.predicted = sample.prediction;
     n.fetch_pc = sample.prediction;
@@ -923,7 +927,8 @@ void Core::tick() {
     auto& p = sample;
     p = {};
     p.fetch_pc = s.fetch_pc;
-    p.prediction = predict(s.fetch_pc);
+    const auto prediction = predict(s.fetch_pc);
+    p.prediction = prediction.next;
     p.if_state = s.fetch;
     p.stale = s.stale;
     p.fence_state = s.fence;
@@ -1113,7 +1118,7 @@ void Core::tick() {
     advance_bus(n, response_ready);
     if (s.lsu >= DCProbe) advance_dcache(n);
     else advance_store(n);
-    if constexpr (rv64m) advance_im_fetch(n);
+    if constexpr (rv64m) advance_im_fetch(n, prediction.hit);
     else advance_fetch(n, response_ready);
     if (branch) train(result, taken);
     commit();
@@ -1123,6 +1128,17 @@ void Core::tick() {
     stats.branches += branch;
     stats.taken += branch && taken;
     stats.mispred += miss;
+    if constexpr (rv64m) {
+        p.br_resolve = branch;
+        p.br_btb_hit = branch && result.btb_hit;
+        p.br_mispred = miss;
+        stats.btb_hits += p.br_btb_hit;
+        stats.btb_hit_mispred += miss && result.btb_hit;
+        stats.jal += jump && result.op == Op::Jal;
+        // Count canonical returns only. No speculative return stack yet.
+        stats.returns += jump && result.op == Op::Jalr && !result.rd() &&
+                         (result.rs1() == 1 || result.rs1() == 5) && !result.imm;
+    }
     stats.jumps += jump;
     stats.multiplies += p.mul_issue;
     stats.divides += p.div_issue;

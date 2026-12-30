@@ -28,6 +28,7 @@ constexpr Field fields[] = {
     FIELD(l1_active), FIELD(l1_retry), FIELD(l1_fill_beat), FIELD(l1_wb_beat),
     FIELD(l2_hit), FIELD(l2_miss), FIELD(l2_wb), FIELD(l2_refill), FIELD(l2_wb_probe),
     FIELD(if_data), FIELD(if_take),
+    FIELD(br_resolve), FIELD(br_btb_hit), FIELD(br_mispred),
     FIELD(mem_rd_delay), FIELD(mem_rd_wait), FIELD(mem_rd_row),
     FIELD(mem_wr_delay), FIELD(mem_wr_wait), FIELD(mem_wr_row),
     FIELD(ex_count), FIELD(full_stall), FIELD(div_stall), FIELD(mul_issue),
@@ -90,7 +91,9 @@ void report(const Core& cpu, const char* verdict) {
               << " redirects=" << s.redirects << " raw=" << s.raw << " decode_wait=" << s.decode_wait
               << " hits=" << s.hits << " misses=" << s.misses << " dropped=" << s.dropped;
     if constexpr (rv64m)
-        std::cout << " mul=" << s.multiplies << " div_rem=" << s.divides
+        std::cout << " btb_hits=" << s.btb_hits << " btb_hit_mispred=" << s.btb_hit_mispred
+                  << " jal=" << s.jal << " returns=" << s.returns
+                  << " mul=" << s.multiplies << " div_rem=" << s.divides
                   << " full_stalls=" << s.full_stalls << " div_stalls=" << s.div_stalls
                   << " dc_hits=" << s.dc_hits << " dc_misses=" << s.dc_misses
                   << " dc_refills=" << s.dc_refills << " dc_writebacks=" << s.dc_writebacks

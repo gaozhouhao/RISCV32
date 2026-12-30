@@ -21,7 +21,7 @@ private:
     enum class Op { Alu, Imm, Lui, Auipc, Jal, Jalr, Branch, Load, Store,
                     Mul, Div, Csr, Mret, FenceI, Trap, Nop };
     struct Slot {
-        bool valid{}, write{}, csr_write{}, use1{}, use2{}, word_op{};
+        bool valid{}, write{}, csr_write{}, use1{}, use2{}, word_op{}, btb_hit{};
         Op op = Op::Nop;
         Beat inst{};
         Word pc{}, pred{}, imm{}, cause{};
@@ -52,6 +52,7 @@ private:
         // while an older operation owns LS/WB. The RTL baselines have one slot.
         std::array<Slot, rv64m ? 4 : 1> x{};
         Word fetch_pc = base, request = base, predicted{};
+        bool predicted_hit{};
         Fetch fetch = Idle;
         bool stale{}, exception_pending{}, trap_pending{}, fence_pending{}, flush_done{};
         Fence fence = Open;
@@ -84,7 +85,8 @@ private:
 
     static Slot decode(Word pc, Beat inst, Word pred);
     static Slot execute(Slot d, Word a, Word b, bool& taken);
-    Word predict(Word pc) const;
+    struct Prediction { Word next; bool hit; };
+    Prediction predict(Word pc) const;
     void train(const Slot& x, bool taken);
     Word csr_read(Word addr) const;
     void commit();
@@ -98,7 +100,7 @@ private:
     void advance_l1_miss(State& next);
     void advance_store(State& next);
     void advance_fetch(State& next, bool response_ready);
-    void advance_im_fetch(State& next);
+    void advance_im_fetch(State& next, bool predicted_hit);
     void tick();
 };
 } // namespace rv

@@ -20,6 +20,7 @@ CASES = {
     "read20": dict(latency=20),
     "dc1m": dict(dcache_mib=1),
 }
+BTB_CASES = {f"btb{n}": dict(bp=n) for n in (32, 128, 256, 512, 1024, 2048)}
 PROGRAMS = ("bzip2", "sjeng", "glpk", "lua", "x264")
 ISSUE = ("issue", "refill", "front", "branch_recovery", "jump_recovery",
          "queue_mem", "queue_ex", "load_raw", "md_raw", "div_busy", "other")
@@ -32,14 +33,14 @@ def values(line):
 def measure(task):
     name, variant = task
     path = OUT / name
-    hierarchy = variant in ("l1d", "l1d-blocking")
-    config = {**BASE, **({} if hierarchy else CASES[variant])}
+    hierarchy = variant in ("l1d", "l1d-blocking") or variant in BTB_CASES
+    config = {**BASE, **(BTB_CASES.get(variant, {}) if hierarchy else CASES[variant])}
     args = ["build/rv64imsc", path/"run.bin", "--roi", "--cache", "--memory", "dram",
             "--ram-mib", "64", "--max", "500000000"]
     for key, value in config.items():
         args += ["--"+key.replace("_", "-"), str(value)]
     if hierarchy:
-        args.append("--"+variant)
+        args.append("--l1d" if variant in BTB_CASES else "--"+variant)
     raw = subprocess.check_output(args)
     region, _, rest = raw.partition(b"\n")
     uart, _, verdict = rest.removesuffix(b"\n").rpartition(b"\n")
@@ -64,6 +65,10 @@ def measure(task):
                 or s["dc_busy"] > s["l1_active"] or s["l1_active"] > cycles))
             or s["dc_hits"] + s["dc_misses"] != s["loads"] + s["stores"]):
         raise ValueError(f"{task} interval accounting mismatch")
+    if not (0 <= s["btb_hit_mispred"] <= s["btb_hits"] <= s["branches"]
+            and 0 <= s["mispred"]-s["btb_hit_mispred"] <= s["branches"]-s["btb_hits"]
+            and s["jal"] + s["returns"] <= s["jumps"]):
+        raise ValueError(f"{task} branch accounting mismatch")
     full = values(verdict)
     ipc = count/cycles
     print(f"{name:6s} {variant:6s} {count:9d} inst {cycles:9d} cycles {ipc:.5f} IPC OK", flush=True)
@@ -87,6 +92,7 @@ def main():
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--base-only", action="store_true")
     mode.add_argument("--l1d", action="store_true")
+    mode.add_argument("--btb", action="store_true")
     parser.add_argument("--reuse-images", action="store_true")
     args = parser.parse_args()
     os.chdir(Path(__file__).resolve().parents[2])
@@ -98,6 +104,8 @@ def main():
     cases = ["base"] if args.base_only else list(CASES)
     if args.l1d:
         cases = ["base", "l1d-blocking", "l1d"]
+    if args.btb:
+        cases = list(BTB_CASES)
     tasks = [(name, variant) for variant in cases for name in PROGRAMS]
     with ThreadPoolExecutor(max_workers=args.jobs) as pool:
         rows = list(pool.map(measure, tasks))
@@ -108,9 +116,18 @@ def main():
         for key in ("binary_sha256", "retired", "loads", "stores", "full_retired"):
             if len({r[key] for r in subset}) != 1:
                 raise ValueError(f"{name} inconsistent {key}")
+        if args.btb:
+            for key in ("branches", "jumps", "jal", "returns"):
+                if len({r[key] for r in subset}) != 1:
+                    raise ValueError(f"{name} inconsistent {key}")
         gain = {r["variant"]+"_pct": round(100*(base["cycles"]/r["cycles"]-1), 3)
                 for r in subset[1:]}
         comparison.append(dict(program=name, ipc=base["ipc"], **gain))
+    if args.btb:
+        save(OUT / "btb.csv", rows)
+        save(OUT / "btb-speedup.csv", comparison)
+        write_report(btb=True)
+        return
     if args.l1d:
         save(OUT / "l1d.csv", rows)
         save(OUT / "l1d-speedup.csv", comparison)

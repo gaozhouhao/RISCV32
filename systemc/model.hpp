@@ -37,7 +37,7 @@ struct Config {
     bool split_store = false;  // accept AW one edge before W (external RAM)
     unsigned latency = 1;       // AR to first R, external RAM only
     unsigned lines = 4;         // 16 bytes/line
-    unsigned predictors = 32;   // zero selects always fall-through
+    unsigned predictors = rv64m ? 512 : 32;   // zero selects always fall-through
 };
 
 // Observations on the low phase before a rising edge. Payload fields on
@@ -57,6 +57,7 @@ struct Sample {
     Word l2_hit{}, l2_miss{}, l2_wb{}, l2_refill{}, l2_wb_probe{};
     Word awlen{}, wlast{};
     Word if_data{}, if_take{};
+    Word br_resolve{}, br_btb_hit{}, br_mispred{};
     Word mem_rd_delay{}, mem_rd_wait{}, mem_rd_row{};
     Word mem_wr_delay{}, mem_wr_wait{}, mem_wr_row{};
     Word ex_count{}, full_stall{}, div_stall{}, mul_issue{}, div_issue{}, m_latency{};
@@ -67,6 +68,7 @@ struct Sample {
 
 struct Stats {
     uint64_t cycles{}, retired{}, loads{}, stores{}, branches{}, taken{}, mispred{}, jumps{};
+    uint64_t btb_hits{}, btb_hit_mispred{}, jal{}, returns{};
     uint64_t raw{}, decode_wait{}, redirects{}, hits{}, misses{}, dropped{};
     uint64_t dc_hits{}, dc_misses{}, dc_writebacks{}, dc_refills{}, dc_busy{};
     uint64_t l1_active{}, l2_hits{}, l2_misses{}, l2_writebacks{}, l2_refills{};
