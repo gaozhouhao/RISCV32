@@ -1,0 +1,75 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>RV64 乘法器与加法器选型</title>
+<style>
+*{box-sizing:border-box}body{margin:0;background:#f4f6f8;color:#183246;font:15px/1.6 system-ui,sans-serif;font-variant-numeric:tabular-nums}
+main{max-width:1060px;margin:auto;padding:28px 18px}section{background:white;border:1px solid #dfe5e9;padding:20px;border-radius:13px;margin:18px 0}
+h1{margin:4px 0 8px;font-size:28px}h2{font-size:19px;margin:0 0 10px}p{margin:7px 0}small,.tip{color:#51677b;font-size:13px}
+label{display:inline-flex;align-items:center;gap:9px;margin:8px 18px 8px 0}select{background:white;padding:6px;border:1px solid #ccd5db;border-radius:6px;color:inherit}input{accent-color:#057864}
+output{font-weight:700;color:#005e50}#choice{padding:10px 14px;background:#e5f5ef;color:#005449;margin:12px 0;border-left:3px solid #028475}
+table{width:100%;white-space:nowrap;border-collapse:collapse;text-align:right;font-size:14px}td,th{padding:8px 11px;border-bottom:1px solid #e4ebee}
+th{color:#556e82;font-size:13px}td:first-child,th:first-child{text-align:left}
+.scroller{overflow:auto}tr.best{background:#dcf2e9;font-weight:600}td.fail{color:#a03523}td.pass{color:#006c59}
+.meter{position:relative;min-width:85px;text-align:right}
+.meter span{display:block;position:absolute;left:7px;height:3px;bottom:4px;background:#6e9bc8}
+.best .meter span{background:#058065}.ff{display:grid;grid-template-columns:1fr 1fr;gap:20px}.ff div{border-top:1px solid #deeaed;padding:8px 0}
+.ff b{display:block;margin:7px 0;color:#2d5369;font-size:17px}.ff i{display:block;height:8px;background:#477fa2;border-radius:4px}.ff .win i{background:#00836b}
+.win b{color:#006955}footer{font-size:13px;color:#4c6272}@media(max-width:570px){section{padding:13px}h1{font-size:23px}.ff b{font-size:14px}}
+</style>
+<main>
+<small>RV64　/　Nangate 45 nm　/　TT · 1.10 V · 25 °C</small>
+<h1>乘法器与加法器选型</h1>
+<p>在同一批已综合网表上调整时序预算，查看哪些方案达标。滑动频率只会重新计算余量。</p>
+<section>
+<h2>频率、面积与流水级平衡</h2>
+<label>目标频率 <input id="freq" type="range" min="800" max="1600" step="10" value="1000"><output id="mhz"></output></label>
+<label>触发器 <select id="ff"><option>DFF_X1</option><option>DFF_X2</option></select></label>
+<label>电路 <select id="unit"><option value="m">三级乘法器</option><option value="a64">64 位加法器</option><option value="a128">128 位加法器</option></select></label>
+<label>达标后优先选 <select id="sort"><option value="area_um2">最小总面积</option><option value="period_ps">最短周期</option><option value="spread_ps">最小级间极差</option></select></label>
+<div id="choice" aria-live="polite"></div>
+<div class="scroller"><table><thead id="cols"></thead><tbody id="rows"></tbody></table></div>
+<p class="tip">时间单位为 ps，总面积包含寄存器。R8 后两项分别为 3X 和末级加法器，R4 只列末级。级间极差取最大级延迟减最小级延迟。</p>
+<p class="tip">KS = Kogge-Stone　·　HC = Han-Carlson　·　BK = Brent-Kung</p>
+</section>
+<section>
+<h2>触发器的负载效应</h2>
+<label>Q 端负载 <input type="range" min="0" max="13" step="1" value="3" id="load"><output id="cap"></output></label>
+<div class="ff" id="cells"></div>
+<p class="tip">固定时钟和数据转换时间为 50 ps。条形长度表示时钟到 Q 的最慢延时。该测试与上方网表的实际负载分开测量。</p>
+</section>
+<footer>Yosys + ABC + OpenSTA · 理想时钟，库内默认线负载。未进行布局布线或多角签核，未计入整核的前递、选择和控制逻辑。</footer>
+</main>
+<script>
+const data=__DATA__, cells=__CELLS__;
+const byId=id=>document.getElementById(id), val=id=>byId(id).value;
+const label=s=>s.replace(/^m/,'R').replace(/^a(64|128)-/,'').replaceAll('-',' / ').toUpperCase();
+function draw(){
+  const f=Number(val('freq')), period=1e6/f, unit=val('unit'), multi=unit==='m';
+  byId('mhz').textContent=f+' MHz';
+  byId('sort').options[2].disabled=!multi;
+  if(!multi && val('sort')==='spread_ps')byId('sort').value='area_um2';
+  const key=val('sort');
+  const group=data.filter(r=>r.ff===val('ff') && r.case.startsWith(unit)).sort((a,b)=>a[key]-b[key]||a.area_um2-b.area_um2);
+  const valid=r=>r.period_ps<=period && r.hold_slack_ps>=0;
+  const best=group.find(valid);
+  byId('choice').textContent='周期预算 '+period.toFixed(1)+' ps　·　'+group.filter(valid).length+' / '+group.length+' 达标　·　'+(best?'当前选择 '+label(best.case)+'，建立余量 '+(period-best.period_ps).toFixed(1)+' ps':'当前配置无达标方案');
+  const head=['结构',...(multi?['第一级','第二级','第三级','极差']:['组合面积 µm²']),'周期','建立余量','总面积 µm²'];
+  byId('cols').innerHTML='<tr>'+head.map(h=>'<th>'+h+'</th>').join('')+'</tr>';
+  byId('rows').innerHTML=group.map(r=>{
+    const bars=(multi?[r.s1_ps,r.s2_ps,r.s3_ps]:[]).map(t=>'<td class="meter">'+(+t).toFixed(1)+'<span style="width:'+t/15+'%"></span></td>').join('');
+    return '<tr class="'+(r===best?'best':'')+'"><td>'+label(r.case)+'</td>'+bars+'<td>'+(multi?+r.spread_ps:+r.logic_um2).toFixed(1)+'</td><td>'+Number(r.period_ps).toFixed(1)+'</td><td class="'+(valid(r)?'pass':'fail')+'">'+(period-r.period_ps).toFixed(1)+'</td><td>'+Math.round(r.area_um2).toLocaleString()+'</td></tr>';
+  }).join('');
+}
+function probe(){
+  const cap=cells[Number(val('load'))].load_fF, pair=cells.filter(c=>c.load_fF===cap);
+  byId('cap').textContent=cap+' fF';
+  const least=Math.min(...pair.map(c=>Number(c.cq_ps)));
+  byId('cells').innerHTML=pair.map(c=>'<div class="'+(Number(c.cq_ps)===least?'win':'')+'">'+c.cell+' · '+c.area_um2+' µm²<b>时钟到 Q　'+Number(c.cq_ps).toFixed(1)+' ps</b><i style="width:'+c.cq_ps/2.3+'%"></i><p class="tip">建立 '+c.setup_ps+' ps　保持 '+c.hold_ps+' ps</p></div>').join('');
+}
+for(const id of ['freq','sort','unit','ff']) byId(id).oninput=draw;
+byId('load').oninput=probe;
+draw();probe();
+</script>
+</html>

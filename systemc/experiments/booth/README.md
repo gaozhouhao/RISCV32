@@ -55,3 +55,5 @@ make -j2 iverilog-check
 - `make build/k8-0-6/done` 单独跑一组。可替换编码和切分位置，例如 `k4-1-7`。
 - `build/<配置>/` 保存 design.v、mapped.v、synth.log、check.log、sta.log、critical.rpt 和各级 stageN.rpt。新结果汇总至 `build/results.csv`，用 `diff -u results.csv build/results.csv` 与此次记录比对。
 - [check.py](check.py) 从映射后的 Verilog 和 Liberty 真值逻辑独立求值。每份网表检查 4,836 组边界、单比特和定种子随机输入，以 Python 整数乘法为参考，同时检查各数据通路经过的触发器级数。该检查未做穷尽证明。可选的 Icarus 测试在两组推荐的三级网表上连续每拍送入一组输入，用 32 组数据检查流水时序和输出。
+
+触发器驱动和不同前缀加法器的比较见[触发器与加法器选型](balance/README.md)。

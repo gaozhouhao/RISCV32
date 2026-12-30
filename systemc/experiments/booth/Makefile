@@ -37,3 +37,27 @@ build/cells.v: $(LIBERTY)
 iverilog-check: build/cells.v build/k4-1-7/done build/k8-0-6/done
 	cd build/k4-1-7 && python3 ../../verify.py 3
 	cd build/k8-0-6 && python3 ../../verify.py 3
+
+# Adder topology and standard-cell drive comparison. Keep the previously
+# measured Booth pipeline cuts fixed and change one topology at a time.
+NETWORKS := ks hc bk
+BAL_CASES := $(addprefix a64-,$(NETWORKS)) $(addprefix a128-,$(NETWORKS)) \
+             $(addprefix m4-,$(NETWORKS)) \
+             $(foreach triple,$(NETWORKS),$(addprefix m8-$(triple)-,$(NETWORKS)))
+
+build/dff.csv: balance/dff.tcl balance/measure.py $(LIBERTY)
+	mkdir -p build
+	python3 balance/measure.py dff
+
+build/bal-%/done: build/cells.json balance/design.py balance/measure.py generate.py synth.sh prefix.abc analyze.sh check.py timing.tcl Makefile
+	bash synth.sh balance $*
+	bash analyze.sh $(@D) $(if $(filter a%,$*),1,3)
+	python3 balance/measure.py $*
+	touch $@
+
+.PHONY: balance balance-check
+balance: build/dff.csv $(addprefix build/bal-,$(addsuffix /done,$(BAL_CASES))) balance/report.py
+	python3 balance/report.py $(BAL_CASES)
+
+balance-check: build/cells.v build/bal-m8-hc-hc/done
+	cd build/bal-m8-hc-hc && python3 ../../verify.py 3

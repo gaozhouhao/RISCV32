@@ -1,0 +1,6 @@
+build/
+__pycache__/
+!dff.tcl
+!dff.csv
+!comparison.csv
+!view.html.in

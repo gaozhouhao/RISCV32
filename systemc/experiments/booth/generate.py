@@ -20,7 +20,7 @@ def prefix_add(tag, a, b, bits):
     print(f"{bus} {tag} = {base} ^ ({tag}g{depth} << 1);")
 
 
-def emit(radix, cuts, prefix):
+def emit(radix, cuts, prefix, *, triple=prefix_add, final=prefix_add):
     # A is sign- or zero-extended. B gets a guard bit so unsigned operands
     # with bit 63 set receive the high correction in the last Booth window.
     k = {4: 2, 8: 3}[radix]
@@ -40,7 +40,7 @@ end""")
     print(f"wire [{width-1}:0] x2 = x1 << 1;")
     if radix == 8:
         if prefix:
-            prefix_add("x3", "x2", "x1", 67)
+            triple("x3", "x2", "x1", 67)
         else:
             print("wire [66:0] x3 = x2 + x1;")
         print("wire [66:0] x4 = x1 << 2;")
@@ -126,7 +126,7 @@ end""")
         bits = [c[i] if len(c) > i else "1'b0" for c in reversed(cols)]
         print(f"wire [127:0] row{i} = {{" + ", ".join(bits) + "};")
     if prefix:
-        prefix_add("total", "row0", "row1", 128)
+        final("total", "row0", "row1", 128)
         print("always @(posedge clk) product <= total;")
     else:
         print("always @(posedge clk) product <= row0 + row1;")

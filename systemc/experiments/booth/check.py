@@ -27,6 +27,19 @@ def inputs():
                 yield dict(a=a, b=b, sa=sa, sb=sb, product=(x*y) % (1 << 128))
 
 
+def sums(width):
+    """Long carries, wraparound and independent operand pairs."""
+    mask = (1 << width)-1
+    rng = random.Random(0xADD)
+    for i in range(width+1):
+        run = (1 << i)-1
+        for a, b in [(run, 1), (1, run), (run, mask), (run, run)]:
+            yield dict(a=a, b=b, product=(a+b) & mask)
+    for _ in range(4096):
+        a, b = rng.getrandbits(width), rng.getrandbits(width)
+        yield dict(a=a, b=b, product=(a+b) & mask)
+
+
 def cell_logic(model, pins):
     # Yosys has translated Liberty functions into basic Boolean cells.
     vals = {"0": 0, "1": -1}
@@ -56,14 +69,21 @@ def cell_logic(model, pins):
 
 
 def main(latency):
-    lib = json.loads(Path("../cells.json").read_text())["modules"]
-    dut = json.loads(Path("parsed.json").read_text())["modules"]["booth"]
-    patterns = list(inputs())
+    lib = json.loads((Path(__file__).resolve().parent / "build/cells.json").read_text())["modules"]
+    modules = json.loads(Path("parsed.json").read_text())["modules"]
+    if "adder" in modules:
+        dut = modules["adder"]
+        patterns = list(sums(len(dut["ports"]["a"]["bits"])))
+        operation = "sums"
+    else:
+        dut = modules["booth"]
+        patterns = list(inputs())
+        operation = "products"
     mask = (1 << len(patterns))-1
     values = {"0": (0, None), "1": (-1, None)}
     drivers, expected = {}, {}
     groups = defaultdict(list)
-    for port in ("a", "b", "sa", "sb", "product"):
+    for port in patterns[0]:
         for i, bit in enumerate(dut["ports"][port]["bits"]):
             word = sum(((v[port] >> i) & 1) << j for j, v in enumerate(patterns))
             if port == "product":
@@ -83,7 +103,7 @@ def main(latency):
         c = dut["cells"][name]
         kind = c["type"]
         pins = c["connections"]
-        if kind == "DFF_X1":
+        if kind in ("DFF_X1", "DFF_X2"):
             assert pins["CK"] == dut["ports"]["clk"]["bits"]
             d, stage = signal(pins["D"][0])
             groups[stage].append(name + "/D")
@@ -109,14 +129,14 @@ def main(latency):
         if diff:
             raise ValueError(f"bad output bit {bit}, vector {patterns[diff.bit_length()-1]}")
     assert sum(map(len, groups.values())) == sum(
-        c["type"] == "DFF_X1" for c in dut["cells"].values())
+        c["type"] in ("DFF_X1", "DFF_X2") for c in dut["cells"].values())
     with open("stages.tcl", "w") as f:
         for i in range(1, latency+1):
             f.write("report_checks -path_delay max -from [all_registers -output_pins] "
                     "-to [get_pins {" + " ".join(groups[i]) + "}] "
                     "-fields {capacitance slew input_pin net} -no_line_splits "
                     f"-digits 5 > stage{i}.rpt\n")
-    print(f"PASS {len(patterns)} products, latency {latency}, "
+    print(f"PASS {len(patterns)} {operation}, latency {latency}, "
           f"DFFs per boundary {[len(groups[i]) for i in range(latency+1)]}")
 
 
