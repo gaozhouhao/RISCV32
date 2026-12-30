@@ -28,4 +28,22 @@ public:
     unsigned index(Word addr) const { return (addr / bytes) & (sets.size() - 1); }
     std::vector<Set> sets;
 };
+
+// Same 64-byte line representation. Tags and dirty bits have separate
+// ports, and a single aligned 64-bit slice can transfer on each edge.
+struct L1Data {
+    static constexpr unsigned ways = 8, sets = 64;
+    struct Set {
+        std::array<DCache::Line, ways> lines{};
+        unsigned next{};
+    };
+    std::array<Set, sets> array{};
+    static unsigned index(Word addr) { return (addr / DCache::bytes) % sets; }
+    void reset() {
+        for (auto& set : array) {
+            set.next = 0;
+            for (auto& line : set.lines) line.valid = line.dirty = false;
+        }
+    }
+};
 } // namespace rv

@@ -27,6 +27,8 @@ constexpr unsigned reset_edges = 31;
 
 struct Config {
     bool cache = false;
+    bool l1d = false; // 32 KiB pipelined L1 in front of the MiB cache
+    bool l1_blocking = false; // comparison with a single issued request
     bool ysyx_icache = false;  // IDLE only accepts requests, RESP only responds
     unsigned ram_mib = ram_bytes >> 20, dcache_mib = 0, dc_latency = 8;
     bool dram = false;         // serialize reads/writes and track open rows
@@ -51,6 +53,8 @@ struct Sample {
     // Passive interval observations. No feedback to execution.
     bool raw_load{}, raw_md{}, lsu_busy{}, dc_lookup{}, ic_refill{};
     Word dc_access{}, dc_addr{}, dc_hit{}, dc_miss{}, dc_done{}, dc_wb{}, dc_refill{};
+    Word l1_active{}, l1_retry{}, l1_fill_beat{}, l1_wb_beat{};
+    Word l2_hit{}, l2_miss{}, l2_wb{}, l2_refill{}, l2_wb_probe{};
     Word awlen{}, wlast{};
     Word if_data{}, if_take{};
     Word mem_rd_delay{}, mem_rd_wait{}, mem_rd_row{};
@@ -65,6 +69,8 @@ struct Stats {
     uint64_t cycles{}, retired{}, loads{}, stores{}, branches{}, taken{}, mispred{}, jumps{};
     uint64_t raw{}, decode_wait{}, redirects{}, hits{}, misses{}, dropped{};
     uint64_t dc_hits{}, dc_misses{}, dc_writebacks{}, dc_refills{}, dc_busy{};
+    uint64_t l1_active{}, l2_hits{}, l2_misses{}, l2_writebacks{}, l2_refills{};
+    uint64_t l2_wb_hits{}, l2_wb_misses{};
     uint64_t mem_reads{}, mem_writes{}, mem_wait{};
     uint64_t row_hits{}, row_empty{}, row_conflicts{};
     uint64_t multiplies{}, divides{}, full_stalls{}, div_stalls{};

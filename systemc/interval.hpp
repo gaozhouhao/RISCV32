@@ -75,6 +75,8 @@ public:
         DELTA(branches); DELTA(mispred); DELTA(jumps); DELTA(redirects);
         DELTA(hits); DELTA(misses); DELTA(dropped); DELTA(dc_hits); DELTA(dc_misses);
         DELTA(dc_refills); DELTA(dc_writebacks); DELTA(dc_busy); DELTA(mem_reads);
+        DELTA(l1_active); DELTA(l2_hits); DELTA(l2_misses); DELTA(l2_writebacks);
+        DELTA(l2_refills); DELTA(l2_wb_hits); DELTA(l2_wb_misses);
         DELTA(mem_writes); DELTA(mem_wait); DELTA(row_hits); DELTA(row_empty);
         DELTA(row_conflicts); DELTA(multiplies); DELTA(divides); DELTA(raw);
         DELTA(full_stalls); DELTA(div_stalls); DELTA(decode_wait);

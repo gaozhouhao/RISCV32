@@ -25,6 +25,8 @@ constexpr Field fields[] = {
     FIELD(if_accept), FIELD(if_hit), FIELD(if_miss), FIELD(if_response), FIELD(if_pc), FIELD(if_drop),
     FIELD(dc_access), FIELD(dc_addr), FIELD(dc_hit), FIELD(dc_miss), FIELD(dc_done),
     FIELD(dc_wb), FIELD(dc_refill), FIELD(awlen), FIELD(wlast),
+    FIELD(l1_active), FIELD(l1_retry), FIELD(l1_fill_beat), FIELD(l1_wb_beat),
+    FIELD(l2_hit), FIELD(l2_miss), FIELD(l2_wb), FIELD(l2_refill), FIELD(l2_wb_probe),
     FIELD(if_data), FIELD(if_take),
     FIELD(mem_rd_delay), FIELD(mem_rd_wait), FIELD(mem_rd_row),
     FIELD(mem_wr_delay), FIELD(mem_wr_wait), FIELD(mem_wr_row),
@@ -96,6 +98,11 @@ void report(const Core& cpu, const char* verdict) {
                   << " mem_reads=" << s.mem_reads << " mem_writes=" << s.mem_writes
                   << " mem_wait=" << s.mem_wait << " row_hits=" << s.row_hits
                   << " row_empty=" << s.row_empty << " row_conflicts=" << s.row_conflicts;
+    if (s.l1_active)
+        std::cout << " l1_active=" << s.l1_active << " l2_hits=" << s.l2_hits
+                  << " l2_misses=" << s.l2_misses << " l2_refills=" << s.l2_refills
+                  << " l2_writebacks=" << s.l2_writebacks << " l2_wb_hits=" << s.l2_wb_hits
+                  << " l2_wb_misses=" << s.l2_wb_misses;
     std::cout << " a0=" << cpu.sample.regs[10] << '\n';
 }
 } // namespace
@@ -108,7 +115,7 @@ int sc_main(int argc, char** argv) try {
     cfg.cache = true;
 #endif
     uint64_t limit = 10000000;
-    bool roi = false;
+    bool roi = false, explicit_size = false;
     Interval monitor;
     bool read_set = false, write_set = false, row_options = false;
     std::string path, trace;
@@ -119,7 +126,12 @@ int sc_main(int argc, char** argv) try {
         else if (rv64m && key == "--ysyx-icache") cfg.cache = cfg.ysyx_icache = true;
         else if (rv64m && key == "--roi") roi = true;
         else if (rv64m && key == "--dcache") cfg.dcache_mib = 4;
-        else if (rv64m && key == "--dcache-mib" && i + 1 < argc) cfg.dcache_mib = number(argv[++i]);
+        else if (rv64m && key == "--l1d") cfg.l1d = true;
+        else if (rv64m && key == "--l1d-blocking") cfg.l1d = cfg.l1_blocking = true;
+        else if (rv64m && key == "--dcache-mib" && i + 1 < argc) {
+            cfg.dcache_mib = number(argv[++i]);
+            explicit_size = true;
+        }
         else if (rv64m && key == "--dc-latency" && i + 1 < argc) cfg.dc_latency = number(argv[++i]);
         else if (rv64m && key == "--ram-mib" && i + 1 < argc) cfg.ram_mib = number(argv[++i]);
         else if (rv64m && key == "--memory" && i + 1 < argc) {
@@ -149,6 +161,10 @@ int sc_main(int argc, char** argv) try {
         else if (key[0] != '-' && path.empty()) path = key;
         else throw std::runtime_error("unknown or incomplete argument: " + key);
     }
+    if (cfg.l1d && !cfg.dcache_mib) {
+        if (explicit_size) throw std::runtime_error("--l1d requires a nonzero L2 size");
+        cfg.dcache_mib = 4;
+    }
     if (!cfg.ram_mib || cfg.ram_mib > 2048)
         throw std::runtime_error("--ram-mib must be between 1 and 2048");
     if ((cfg.dcache_mib & (cfg.dcache_mib - 1)) || cfg.dcache_mib > 64)
@@ -170,7 +186,7 @@ int sc_main(int argc, char** argv) try {
                         (!rv64m && (cfg.split_store || cfg.latency != 1)))))
         throw std::runtime_error(rv64m ?
             "usage: IMAGE.bin [--cache | --ysyx-icache] [--lines N] [--memory fixed|dram] "
-            "[--dcache | --dcache-mib N] [--dc-latency N] [--ram-mib N] [--roi] "
+            "[--l1d | --l1d-blocking] [--dcache | --dcache-mib N] [--dc-latency N] [--ram-mib N] [--roi] "
             "[--latency N] [--write-latency N] [--beat-gap N] [--split-store] "
             "[--activate N --precharge N --turnaround N] [--bp N] [--max N] [--trace FILE]" :
             "usage: IMAGE.bin [--cache --latency N --lines N --split-store] [--bp N] [--max N] [--trace FILE]");

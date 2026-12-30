@@ -32,11 +32,14 @@ def values(line):
 def measure(task):
     name, variant = task
     path = OUT / name
-    config = {**BASE, **CASES[variant]}
+    hierarchy = variant in ("l1d", "l1d-blocking")
+    config = {**BASE, **({} if hierarchy else CASES[variant])}
     args = ["build/rv64imsc", path/"run.bin", "--roi", "--cache", "--memory", "dram",
             "--ram-mib", "64", "--max", "500000000"]
     for key, value in config.items():
         args += ["--"+key.replace("_", "-"), str(value)]
+    if hierarchy:
+        args.append("--"+variant)
     raw = subprocess.check_output(args)
     region, _, rest = raw.partition(b"\n")
     uart, _, verdict = rest.removesuffix(b"\n").rpartition(b"\n")
@@ -54,7 +57,11 @@ def measure(task):
     s = {k: int(v) for k, v in values(region).items()}
     cycles, count = s["cycles"], s["retired"]
     if (sum(s[k] for k in ISSUE) != cycles or s["dc_busy"] + s["lsu_other"] + count > cycles
-            or s["dc_lookup"] != config["dc_latency"] * (s["dc_hits"] + s["dc_misses"])
+            or (not hierarchy and s["dc_lookup"] != config["dc_latency"] * (s["dc_hits"] + s["dc_misses"]))
+            or (hierarchy and (s["l2_hits"] + s["l2_misses"] != s["dc_misses"]
+                or s["l2_wb_hits"] + s["l2_wb_misses"] != s["dc_writebacks"]
+                or s["l2_misses"] != s["l2_refills"] or s["dc_misses"] != s["dc_refills"]
+                or s["dc_busy"] > s["l1_active"] or s["l1_active"] > cycles))
             or s["dc_hits"] + s["dc_misses"] != s["loads"] + s["stores"]):
         raise ValueError(f"{task} interval accounting mismatch")
     full = values(verdict)
@@ -77,7 +84,9 @@ def save(path, rows):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--jobs", type=int, default=3)
-    parser.add_argument("--base-only", action="store_true")
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--base-only", action="store_true")
+    mode.add_argument("--l1d", action="store_true")
     parser.add_argument("--reuse-images", action="store_true")
     args = parser.parse_args()
     os.chdir(Path(__file__).resolve().parents[2])
@@ -87,6 +96,8 @@ def main():
         for name in PROGRAMS:
             build(name)
     cases = ["base"] if args.base_only else list(CASES)
+    if args.l1d:
+        cases = ["base", "l1d-blocking", "l1d"]
     tasks = [(name, variant) for variant in cases for name in PROGRAMS]
     with ThreadPoolExecutor(max_workers=args.jobs) as pool:
         rows = list(pool.map(measure, tasks))
@@ -100,6 +111,11 @@ def main():
         gain = {r["variant"]+"_pct": round(100*(base["cycles"]/r["cycles"]-1), 3)
                 for r in subset[1:]}
         comparison.append(dict(program=name, ipc=base["ipc"], **gain))
+    if args.l1d:
+        save(OUT / "l1d.csv", rows)
+        save(OUT / "l1d-speedup.csv", comparison)
+        write_report(l1d=True)
+        return
     save(OUT / ("base.csv" if args.base_only else "runs.csv"), rows)
     if not args.base_only:
         save(OUT / "speedup.csv", comparison)

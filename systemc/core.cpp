@@ -374,8 +374,13 @@ void Core::advance_bus(State& n, bool ready) {
                 line.valid = true;
                 line.dirty = false;
                 set.next = (s.dc_way + 1) % DCache::ways;
-                ++stats.dc_refills;
-                sample.dc_refill = 1;
+                if (cfg.l1d) {
+                    ++stats.l2_refills;
+                    sample.l2_refill = 1;
+                } else {
+                    ++stats.dc_refills;
+                    sample.dc_refill = 1;
+                }
                 n.lsu = DCProbe;
                 n.dc_ticks = cfg.dc_latency;
                 n.dc_retry = true;
@@ -406,8 +411,157 @@ void Core::advance_bus(State& n, bool ready) {
     }
 }
 
+// At the data SRAM edge, transfer one naturally aligned 64-bit slice.
+// A store and a following load to that slice use consecutive edges.
+void Core::access_word(Slot& op, DCache::Line& line) {
+    const unsigned index = (op.addr & (DCache::bytes - 1)) >> 2;
+    if (op.op == Op::Load) {
+        op.result = op.f3() == 3 ?
+            (uint64_t(line.data[index+1]) << 32) | line.data[index] : line.data[index];
+    } else {
+        for (unsigned i = 0; i < (1u << op.f3()); ++i) {
+            const unsigned lane = (op.addr & 3) + i;
+            auto& word = line.data[index + lane / 4];
+            const unsigned shift = 8 * (lane % 4);
+            word = (word & ~(0xffu << shift)) | (Beat((op.b >> (8*i)) & 255) << shift);
+        }
+        line.dirty = true;
+    }
+}
+
+void Core::align_load(Slot& op) {
+    if (op.op == Op::Load && op.f3() != 3)
+        op.result = load(op.result, op.addr, op.f3());
+}
+
+// Retire the older data stage into WB before moving the tag stage.
+// The registered miss bit stops younger stores before their data edge.
+// Hold one younger tag request during refill and reread its tags on retry
+// completion, since it can alias the victim or the newly installed line.
+void Core::advance_l1_pipe(State& n) {
+    n.data = {};
+    n.data_miss = false;
+    if (s.data.valid) {
+        n.w = s.data;
+        if (s.data_miss) {
+            ++stats.dc_misses;
+            sample.dc_miss = 1;
+            n.w.valid = false;
+            n.l1_set = L1Data::index(s.data.addr);
+            const auto& set = l1.array[n.l1_set];
+            n.l1_way = set.next;
+            start_l2(n, set.lines[n.l1_way].dirty);
+            return;
+        }
+        if (s.data.memory()) {
+            ++stats.dc_hits;
+            sample.dc_done = sample.dc_hit = 1;
+            align_load(n.w);
+        }
+    }
+    n.tag = {};
+    n.data = s.tag;
+    if (!s.tag.valid || !s.tag.memory()) return;
+    auto& set = l1.array[L1Data::index(s.tag.addr)];
+    for (auto& line : set.lines) {
+        if (line.valid && line.base_addr == DCache::aligned(s.tag.addr)) {
+            access_word(n.data, line);
+            return;
+        }
+    }
+    n.data_miss = true;
+}
+
+// A single outstanding L2 lookup. A writeback carries an entire line,
+// so it can allocate on an L2 miss without a read-for-ownership from RAM.
+void Core::start_l2(State& n, bool writeback) {
+    n.l1_wb = writeback;
+    n.l1_beat = 0;
+    n.dc_set = dc.index(writeback ? l1.array[n.l1_set].lines[n.l1_way].base_addr : n.w.addr);
+    n.dc_ticks = cfg.dc_latency;
+    n.dc_retry = false;
+    n.lsu = DCProbe;
+}
+
+void Core::advance_l1_miss(State& n) {
+    auto& set = l1.array[s.l1_set];
+    auto& line = set.lines[s.l1_way];
+    switch (s.lsu) {
+    case L1Scan:
+        for (unsigned way = 0; way < L1Data::ways; ++way) {
+            if (!set.lines[way].dirty) continue;
+            n.l1_way = way;
+            start_l2(n, true);
+            return;
+        }
+        if (s.l1_set + 1 < L1Data::sets) ++n.l1_set;
+        else {
+            n.dc_set = 0;
+            n.lsu = DCScan;
+        }
+        return;
+    case L1Drain:
+    case L1Fill: {
+        // One 64-bit transfer per cycle, no simultaneous fill and eviction.
+        auto& backing = dc.sets[s.dc_set];
+        auto& lower = backing.lines[s.dc_way];
+        const bool wb = s.lsu == L1Drain;
+        auto& dest = wb ? lower : line;
+        const auto& src = wb ? line : lower;
+        const unsigned i = 2*s.l1_beat;
+        dest.data[i] = src.data[i];
+        dest.data[i+1] = src.data[i+1];
+        if (wb) sample.l1_wb_beat = s.l1_beat+1;
+        else sample.l1_fill_beat = s.l1_beat+1;
+        if (++n.l1_beat != DCache::beats/2) return;
+        if (wb) {
+            if (!lower.valid || lower.base_addr != line.base_addr)
+                backing.next = (s.dc_way + 1) % DCache::ways;
+            lower.base_addr = line.base_addr;
+            lower.valid = lower.dirty = true;
+            line.dirty = false;
+            ++stats.dc_writebacks;
+            sample.dc_wb = 1;
+            n.l1_wb = false;
+            if (s.w.op == Op::FenceI) n.lsu = L1Scan;
+            else start_l2(n, false);
+        } else {
+            line.base_addr = lower.base_addr;
+            line.valid = true;
+            line.dirty = false;
+            set.next = (s.l1_way+1) % L1Data::ways;
+            ++stats.dc_refills;
+            sample.dc_refill = 1;
+            n.lsu = L1Retry;
+        }
+        return;
+    }
+    case L1Retry:
+        sample.l1_retry = 1;
+        n.lsu = L1Select;
+        return;
+    case L1Select:
+        if (!line.valid || line.base_addr != DCache::aligned(s.w.addr))
+            throw std::logic_error("L1 refill lost before retry");
+        access_word(n.w, line);
+        n.lsu = L1Return;
+        return;
+    case L1Return:
+        align_load(n.w);
+        sample.dc_done = 1;
+        n.w.valid = true;
+        n.lsu = Complete;
+        return;
+    default: throw std::logic_error("unexpected L1 state");
+    }
+}
+
 void Core::advance_dcache(State& n) {
     ++stats.dc_busy;
+    if (s.lsu >= L1Scan) {
+        advance_l1_miss(n);
+        return;
+    }
     auto& set = dc.sets.at(s.dc_set);
     const auto& op = s.w;
     auto writeback = [&](unsigned way) {
@@ -433,40 +587,47 @@ void Core::advance_dcache(State& n) {
     }
     if (s.lsu == DCProbe) {
         if (--n.dc_ticks) return;
-        for (auto& line : set.lines) {
-            if (!line.valid || line.base_addr != DCache::aligned(op.addr)) continue;
+        const Word addr = s.l1_wb ? l1.array[s.l1_set].lines[s.l1_way].base_addr
+                                  : DCache::aligned(op.addr);
+        for (unsigned way = 0; way < DCache::ways; ++way) {
+            auto& line = set.lines[way];
+            if (!line.valid || line.base_addr != addr) continue;
+            if (cfg.l1d) {
+                if (!s.dc_retry) {
+                    sample.l2_hit = 1;
+                    sample.l2_wb_probe = s.l1_wb;
+                    if (s.l1_wb) ++stats.l2_wb_hits;
+                    else ++stats.l2_hits;
+                }
+                n.dc_way = way;
+                n.lsu = s.l1_wb ? L1Drain : L1Fill;
+                return;
+            }
             if (!s.dc_retry) {
                 ++stats.dc_hits;
                 sample.dc_hit = 1;
             }
-            const unsigned index = (op.addr & (DCache::bytes - 1)) >> 2;
-            if (op.op == Op::Load) {
-                n.w.result = op.f3() == 3 ?
-                    (uint64_t(line.data[index+1]) << 32) | line.data[index] :
-                    load(line.data[index], op.addr, op.f3());
-            } else {
-                // Natural alignment was checked in EX. Drive byte enables
-                // on at most one aligned 64-bit slice of the data array.
-                for (unsigned i = 0; i < (1u << op.f3()); ++i) {
-                    unsigned lane = (op.addr & 3) + i;
-                    auto& word = line.data[index + lane / 4];
-                    unsigned shift = 8 * (lane % 4);
-                    word = (word & ~(0xffu << shift)) | (Beat((op.b >> (8*i)) & 255) << shift);
-                }
-                line.dirty = true;
-            }
+            access_word(n.w, line);
+            align_load(n.w);
             sample.dc_done = 1;
             n.w.valid = true;
             n.lsu = Complete;
             return;
         }
         if (s.dc_retry) throw std::logic_error("D-cache refill lost before retry");
-        sample.dc_miss = 1;
-        ++stats.dc_misses;
+        if (cfg.l1d) {
+            sample.l2_miss = 1;
+            sample.l2_wb_probe = s.l1_wb;
+            if (s.l1_wb) ++stats.l2_wb_misses;
+            else ++stats.l2_misses;
+        } else {
+            sample.dc_miss = 1;
+            ++stats.dc_misses;
+        }
         // No invalidations except reset. Round-robin fills invalid ways first.
         n.dc_way = set.next;
         if (set.lines[set.next].dirty) writeback(set.next);
-        else n.lsu = DCRead;
+        else n.lsu = s.l1_wb ? L1Drain : DCRead;
         return;
     }
 
@@ -493,8 +654,13 @@ void Core::advance_dcache(State& n) {
             const uint64_t tail = uint64_t(DCache::beats - 1) * cfg.beat_gap;
             n.write_remaining = reserve_ram(n, victim.base_addr, true, DCache::beats) + tail;
             sample.mem_wr_delay = n.write_remaining;
-            sample.dc_wb = 1;
-            ++stats.dc_writebacks;
+            if (cfg.l1d) {
+                sample.l2_wb = 1;
+                ++stats.l2_writebacks;
+            } else {
+                sample.dc_wb = 1;
+                ++stats.dc_writebacks;
+            }
         }
         if (++n.dc_beat == DCache::beats) {
             sample.wlast = 1;
@@ -511,7 +677,7 @@ void Core::advance_dcache(State& n) {
             ram.write(victim.base_addr + 4*i, victim.data[i], 15);
         victim.dirty = false;
         n.aw_sent = false;
-        n.lsu = op.op == Op::FenceI ? DCScan : DCRead;
+        n.lsu = s.l1_wb ? L1Drain : op.op == Op::FenceI ? DCScan : DCRead;
     }
 }
 
@@ -742,6 +908,7 @@ void Core::tick() {
     if (reset.read()) {
         s = State{};
         dc.reset();
+        if (cfg.l1d) l1.reset();
         for (auto& e : bp) e.valid = false;
         for (auto& line : lines) line.valid = false;
         status = 0x1800;
@@ -767,7 +934,18 @@ void Core::tick() {
     p.lsu_state = s.lsu;
     if constexpr (rv64m) {
         p.lsu_busy = s.lsu != Free && s.lsu != Complete;
-        p.dc_lookup = s.lsu == DCProbe && !s.dc_retry;
+        if (cfg.l1d) {
+            // A hit can overlap retirement. Count only unhidden WB bubbles
+            // in dc_busy, and the full union of active cycles in l1_active.
+            const bool probing = (s.tag.valid && s.tag.memory()) ||
+                                 (s.data.valid && s.data.memory());
+            p.l1_active = probing || s.lsu >= DCProbe;
+            stats.l1_active += p.l1_active;
+            if (probing && !s.w.valid && s.lsu == Free) {
+                p.dc_lookup = p.lsu_busy = true;
+                ++stats.dc_busy;
+            }
+        } else p.dc_lookup = s.lsu == DCProbe && !s.dc_retry;
         p.ic_refill = s.cache == RefillAddr || s.cache == RefillData;
     }
     p.second_word = s.second_word;
@@ -818,6 +996,16 @@ void Core::tick() {
             p.raw_md |= x.op == Op::Mul || x.op == Op::Div;
             return 0;
         }
+        if (cfg.l1d) {
+            // An unregistered SRAM result cannot bypass into EX. A newer
+            // integer result riding behind a load may already be forwarded.
+            for (const Slot* stage : {&s.tag, &s.data}) {
+                if (!stage->valid || !stage->write || stage->rd() != reg) continue;
+                if (stage->op != Op::Load) return stage->result;
+                p.raw_stall = p.raw_load = true;
+                return 0;
+            }
+        }
         if (s.lsu != Free && !w.valid && w.write && w.rd() == reg) {
             p.raw_stall = 1;
             p.raw_load |= w.op == Op::Load;
@@ -833,6 +1021,12 @@ void Core::tick() {
     // through the edge that captures its final response.
     p.x_ready = rv64m ? !trap && (s.lsu == Free || s.lsu == Complete)
                       : s.lsu == Free && !w.valid;
+    const bool cached = head.valid && head.memory() && sram(head.addr);
+    const bool in_pipe = s.tag.valid || s.data.valid;
+    const bool serializing = head.control() || head.op == Op::FenceI || head.op == Op::Csr ||
+                             (head.memory() && !cached);
+    if (cfg.l1d && (s.data_miss || (in_pipe && (serializing || cfg.l1_blocking))))
+        p.x_ready = 0;
     p.x_valid = head.valid && head.ready_at <= now;
     if (p.x_valid) p.x_pc = head.pc;
     const bool dequeue = p.x_valid && p.x_ready;
@@ -869,22 +1063,31 @@ void Core::tick() {
     p.f_ready = !p.redirect && !s.trap_pending && (!s.d.valid || p.d_ready) &&
                 !hazard && !s.fence_pending;
 
+    if (cfg.l1d && (s.lsu == Free || s.lsu == Complete)) advance_l1_pipe(n);
     if (dequeue) {
-        n.w = head;
-        n.w.valid = !head.memory();
-        if (cfg.dcache_mib && head.memory() && sram(head.addr)) {
+        // Non-memory results follow older references through both registers
+        // to avoid overtaking or a second WB port. Bypass when empty.
+        const bool staged = cfg.l1d && (cached || in_pipe);
+        if (staged) n.tag = head;
+        else {
+            n.w = head;
+            n.w.valid = !head.memory();
+        }
+        if (cfg.dcache_mib && cached) {
             p.dc_access = 1;
             p.dc_addr = head.addr;
-            n.lsu = DCProbe;
-            n.dc_ticks = cfg.dc_latency;
-            n.dc_retry = false;
-            n.dc_set = dc.index(head.addr);
+            if (!cfg.l1d) {
+                n.lsu = DCProbe;
+                n.dc_ticks = cfg.dc_latency;
+                n.dc_retry = false;
+                n.dc_set = dc.index(head.addr);
+            }
         } else if (cfg.dcache_mib && head.op == Op::FenceI) {
             // Clean one set at a time before retiring FENCE.I. The frontend
             // then drains any older fetch and invalidates its own array.
             n.w.valid = false;
-            n.lsu = DCScan;
-            n.dc_set = 0;
+            n.lsu = cfg.l1d ? L1Scan : DCScan;
+            n.l1_set = n.dc_set = 0;
         } else if (head.op == Op::Load) n.lsu = LoadAddr;
         else if (head.op == Op::Store) n.lsu = StoreReq;
         for (unsigned i = 1; i < count; ++i) n.x[i-1] = s.x[i];

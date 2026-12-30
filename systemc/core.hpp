@@ -37,12 +37,17 @@ private:
     enum Fetch { Idle, Send, Waiting };
     enum Fence { Open, Drain, Flush };
     enum Lsu { Free, LoadAddr, LoadData, StoreReq, StoreResp, Complete,
-               DCProbe, DCWrite, DCResp, DCRead, DCFill, DCScan };
+               DCProbe, DCWrite, DCResp, DCRead, DCFill, DCScan,
+               L1Scan, L1Drain, L1Fill, L1Retry, L1Select, L1Return };
     enum Client { None, Data, Instr };
     enum Cache { Lookup, Response, RefillAddr = 3, RefillData };
     struct State {
         // Pipeline registers at IF/ID, ID/EX, EX/LS and LS/WB.
         Slot f, d, w;
+        // Two ordered registers ahead of the existing single WB port.
+        Slot tag, data;
+        bool data_miss{}, l1_wb{};
+        unsigned l1_set{}, l1_way{}, l1_beat{};
         // Reserve the destination at issue. Completed results can wait here
         // while an older operation owns LS/WB. The RTL baselines have one slot.
         std::array<Slot, rv64m ? 4 : 1> x{};
@@ -69,6 +74,7 @@ private:
     Config cfg;
     Memory ram;
     DCache dc;
+    L1Data l1;
     bool sram(Word addr) const { return addr - base < (Word(cfg.ram_mib) << 20); }
     std::vector<Entry> bp;
     std::vector<Line> lines;
@@ -85,6 +91,11 @@ private:
     uint64_t reserve_ram(State& next, Word addr, bool write, unsigned beats);
     void advance_bus(State& next, bool response_ready);
     void advance_dcache(State& next);
+    static void access_word(Slot& op, DCache::Line& line);
+    static void align_load(Slot& op);
+    void advance_l1_pipe(State& next);
+    void start_l2(State& next, bool writeback);
+    void advance_l1_miss(State& next);
     void advance_store(State& next);
     void advance_fetch(State& next, bool response_ready);
     void advance_im_fetch(State& next);

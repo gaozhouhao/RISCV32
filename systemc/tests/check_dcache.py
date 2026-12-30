@@ -98,7 +98,12 @@ if "--capacity" in sys.argv:
                      "--lines", "2048", "--memory", "dram", trace=False)
         values = tuple(int(counts[k]) for k in ("dc_hits", "dc_misses", "dc_writebacks"))
         assert values == ((0, 98304, 49152) if mib == 1 else (49152, 49152, 0))
-    print("PASS 3 MiB working set")
+        counts = run("capacity", f"l1d-{mib}", "--l1d", "--dcache-mib", str(mib), "--cache",
+                     "--lines", "2048", "--memory", "dram", trace=False)
+        assert (int(counts["dc_hits"]), int(counts["dc_misses"])) == (0, 98304)
+        assert int(counts["dc_writebacks"]) == int(counts["l2_wb_hits"]) == 49152
+        assert tuple(int(counts[k]) for k in ("l2_hits", "l2_misses", "l2_writebacks")) == values
+    print("PASS 3 MiB working set with and without L1D")
     sys.exit()
 
 compile_image("conflict", "tests/dcache64.S")

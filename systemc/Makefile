@@ -52,7 +52,7 @@ regression64: check64
 
 .PHONY: rv64im check64im regression64im
 rv64im: build/rv64imsc
-check64im: rv64im check-memory check-dcache check-interval
+check64im: rv64im check-memory check-dcache check-interval check-l1d
 	bash tests/check64im.sh
 regression64im: check64im
 	bash tests/regression64im.sh
@@ -82,7 +82,12 @@ check-workloads: rv64im
 mcf-test: rv64im
 	python3 workloads/run.py 429.mcf
 
-.PHONY: check-interval bench-int bench-int-base
+.PHONY: check-interval bench-int bench-int-base check-l1d bench-l1d
+check-l1d: rv64im
+	python3 tests/check_l1d.py
+bench-l1d: rv64im
+	python3 -B workloads/bench/run.py --l1d --jobs $(BENCH_JOBS)
+
 BENCH_JOBS ?= 3
 check-interval: rv64im
 	python3 tests/check_interval.py
