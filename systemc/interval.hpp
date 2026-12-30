@@ -74,6 +74,7 @@ public:
         DELTA(cycles); DELTA(retired); DELTA(loads); DELTA(stores);
         DELTA(branches); DELTA(mispred); DELTA(jumps); DELTA(redirects);
         DELTA(btb_hits); DELTA(btb_hit_mispred); DELTA(jal); DELTA(returns);
+        DELTA(jal_btb_hits); DELTA(jal_redirects);
         DELTA(hits); DELTA(misses); DELTA(dropped); DELTA(dc_hits); DELTA(dc_misses);
         DELTA(dc_refills); DELTA(dc_writebacks); DELTA(dc_busy); DELTA(mem_reads);
         DELTA(l1_active); DELTA(l2_hits); DELTA(l2_misses); DELTA(l2_writebacks);

@@ -70,7 +70,12 @@ private:
         Cache cache = Lookup;
         Beat cache_data{};
     } s;
-    struct Entry { bool valid{}; Word pc{}, target{}, count{}; };
+    struct Entry {
+        bool valid{};
+        Word pc{}, target{};
+        unsigned count{};
+        bool direct_jump{};
+    };
     struct Line { bool valid{}; Word number{}; std::array<Beat, 4> data{}; };
     Config cfg;
     Memory ram;

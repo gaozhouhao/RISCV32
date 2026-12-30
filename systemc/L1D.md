@@ -12,7 +12,7 @@ cd systemc
 make check-l1d check-capacity
 make regression64im
 make bench-l1d BENCH_JOBS=4
-build/rv64imsc build/int06/glpk/run.bin --l1d --roi --bp 32 --cache --lines 2048 --memory dram --ram-mib 64 --max 100000000
+build/rv64imsc build/int06/glpk/run.bin --l1d --roi --bp 32 --no-jal-btb --cache --lines 2048 --memory dram --ram-mib 64 --max 100000000
 ```
 
 - `--dcache` 保持单级 4 MiB、四路、8 拍阻塞式查询。

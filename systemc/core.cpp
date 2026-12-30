@@ -226,7 +226,8 @@ Core::Slot Core::execute(Slot u, Word a, Word b, bool& taken) {
 Core::Prediction Core::predict(Word pc) const {
     if (!bp.empty()) {
         const auto& e = bp[(pc >> 2) % bp.size()];
-        if (e.valid && e.pc == pc) return {e.count >= 2 ? e.target : pc + 4, true};
+        if (e.valid && e.pc == pc)
+            return {(e.direct_jump || e.count >= 2) ? e.target : pc + 4, true};
     }
     return {pc + 4, false};
 }
@@ -234,11 +235,15 @@ Core::Prediction Core::predict(Word pc) const {
 void Core::train(const Slot& x, bool taken) {
     if (bp.empty()) return;
     auto& e = bp[(x.pc >> 2) % bp.size()];
-    if (e.valid && e.pc == x.pc) {
+    // One shared entry per index. An unconditional jump never uses or
+    // changes a conditional counter belonging to another instruction.
+    if (x.op == Op::Jal) {
+        e = {true, x.pc, x.next, 0, true};
+    } else if (e.valid && e.pc == x.pc && !e.direct_jump) {
         if (taken && e.count < 3) ++e.count;
         if (!taken && e.count) --e.count;
     } else if (taken) {
-        e = {true, x.pc, x.next, 2};
+        e = {true, x.pc, x.next, 2, false};
     }
 }
 
@@ -1058,8 +1063,13 @@ void Core::tick() {
 #endif
     const bool branch = issue && s.d.op == Op::Branch && (s.d.f3() & 6) != 2;
     const bool miss = branch && result.next != s.d.pred;
-    const bool jump = issue && (s.d.op == Op::Jal || s.d.op == Op::Jalr);
-    p.redirect = trap || miss || jump;
+    const bool jal = issue && s.d.op == Op::Jal;
+    const bool jalr = issue && s.d.op == Op::Jalr;
+    // Compare the actual next PC with the prediction captured at fetch.
+    // With prediction disabled retain the old unconditional flush.
+    const bool predict_jal = rv64m && cfg.jal_btb && !bp.empty();
+    const bool jal_redirect = jal && (!predict_jal || result.next != s.d.pred);
+    p.redirect = trap || miss || jal_redirect || jalr;
     if (p.redirect) p.target = trap ? p.npc : result.next;
     p.f_valid = s.f.valid && !p.redirect;
     if (p.f_valid) p.f_pc = s.f.pc;
@@ -1120,7 +1130,7 @@ void Core::tick() {
     else advance_store(n);
     if constexpr (rv64m) advance_im_fetch(n, prediction.hit);
     else advance_fetch(n, response_ready);
-    if (branch) train(result, taken);
+    if (branch || (jal && predict_jal)) train(result, taken);
     commit();
     if (!(rv64 && w.valid && w.csr_write && (w.inst >> 20) == 0xb00)) ++counter;
     s = n;
@@ -1134,12 +1144,17 @@ void Core::tick() {
         p.br_mispred = miss;
         stats.btb_hits += p.br_btb_hit;
         stats.btb_hit_mispred += miss && result.btb_hit;
-        stats.jal += jump && result.op == Op::Jal;
+        p.jal_resolve = jal;
+        p.jal_btb_hit = jal && result.btb_hit;
+        p.jalr_resolve = jalr;
+        stats.jal += jal;
+        stats.jal_btb_hits += p.jal_btb_hit;
+        stats.jal_redirects += jal_redirect;
         // Count canonical returns only. No speculative return stack yet.
-        stats.returns += jump && result.op == Op::Jalr && !result.rd() &&
+        stats.returns += jalr && !result.rd() &&
                          (result.rs1() == 1 || result.rs1() == 5) && !result.imm;
     }
-    stats.jumps += jump;
+    stats.jumps += jal || jalr;
     stats.multiplies += p.mul_issue;
     stats.divides += p.div_issue;
     stats.full_stalls += p.full_stall;

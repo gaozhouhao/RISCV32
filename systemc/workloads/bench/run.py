@@ -21,6 +21,7 @@ CASES = {
     "dc1m": dict(dcache_mib=1),
 }
 BTB_CASES = {f"btb{n}": dict(bp=n) for n in (32, 128, 256, 512, 1024, 2048)}
+JAL_CASES = {"jal_off": dict(bp=512), "jal_on": dict(bp=512)}
 PROGRAMS = ("bzip2", "sjeng", "glpk", "lua", "x264")
 ISSUE = ("issue", "refill", "front", "branch_recovery", "jump_recovery",
          "queue_mem", "queue_ex", "load_raw", "md_raw", "div_busy", "other")
@@ -33,14 +34,18 @@ def values(line):
 def measure(task):
     name, variant = task
     path = OUT / name
-    hierarchy = variant in ("l1d", "l1d-blocking") or variant in BTB_CASES
-    config = {**BASE, **(BTB_CASES.get(variant, {}) if hierarchy else CASES[variant])}
+    hierarchy = variant not in CASES
+    changes = {**CASES, **BTB_CASES, **JAL_CASES, "l1d": {}, "l1d-blocking": {}}
+    config = {**BASE, **changes[variant]}
     args = ["build/rv64imsc", path/"run.bin", "--roi", "--cache", "--memory", "dram",
             "--ram-mib", "64", "--max", "500000000"]
     for key, value in config.items():
         args += ["--"+key.replace("_", "-"), str(value)]
     if hierarchy:
-        args.append("--l1d" if variant in BTB_CASES else "--"+variant)
+        args.append("--l1d-blocking" if variant == "l1d-blocking" else "--l1d")
+    # Keep all previous experiments on their original conditional-only BTB.
+    if variant != "jal_on":
+        args.append("--no-jal-btb")
     raw = subprocess.check_output(args)
     region, _, rest = raw.partition(b"\n")
     uart, _, verdict = rest.removesuffix(b"\n").rpartition(b"\n")
@@ -69,6 +74,11 @@ def measure(task):
             and 0 <= s["mispred"]-s["btb_hit_mispred"] <= s["branches"]-s["btb_hits"]
             and s["jal"] + s["returns"] <= s["jumps"]):
         raise ValueError(f"{task} branch accounting mismatch")
+    if variant in JAL_CASES:
+        if not (s["redirects"] == s["mispred"] + s["jal_redirects"] + s["jumps"] - s["jal"]
+                and s["jal_btb_hits"] + s["jal_redirects"] <= s["jal"]
+                and (variant == "jal_on" or s["jal_redirects"] == s["jal"])):
+            raise ValueError(f"{task} jump accounting mismatch")
     full = values(verdict)
     ipc = count/cycles
     print(f"{name:6s} {variant:6s} {count:9d} inst {cycles:9d} cycles {ipc:.5f} IPC OK", flush=True)
@@ -93,6 +103,7 @@ def main():
     mode.add_argument("--base-only", action="store_true")
     mode.add_argument("--l1d", action="store_true")
     mode.add_argument("--btb", action="store_true")
+    mode.add_argument("--jal", action="store_true")
     parser.add_argument("--reuse-images", action="store_true")
     args = parser.parse_args()
     os.chdir(Path(__file__).resolve().parents[2])
@@ -106,6 +117,8 @@ def main():
         cases = ["base", "l1d-blocking", "l1d"]
     if args.btb:
         cases = list(BTB_CASES)
+    if args.jal:
+        cases = list(JAL_CASES)
     tasks = [(name, variant) for variant in cases for name in PROGRAMS]
     with ThreadPoolExecutor(max_workers=args.jobs) as pool:
         rows = list(pool.map(measure, tasks))
@@ -116,13 +129,18 @@ def main():
         for key in ("binary_sha256", "retired", "loads", "stores", "full_retired"):
             if len({r[key] for r in subset}) != 1:
                 raise ValueError(f"{name} inconsistent {key}")
-        if args.btb:
+        if args.btb or args.jal:
             for key in ("branches", "jumps", "jal", "returns"):
                 if len({r[key] for r in subset}) != 1:
                     raise ValueError(f"{name} inconsistent {key}")
         gain = {r["variant"]+"_pct": round(100*(base["cycles"]/r["cycles"]-1), 3)
                 for r in subset[1:]}
         comparison.append(dict(program=name, ipc=base["ipc"], **gain))
+    if args.jal:
+        save(OUT / "jal.csv", rows)
+        save(OUT / "jal-speedup.csv", comparison)
+        write_report(jal=True)
+        return
     if args.btb:
         save(OUT / "btb.csv", rows)
         save(OUT / "btb-speedup.csv", comparison)

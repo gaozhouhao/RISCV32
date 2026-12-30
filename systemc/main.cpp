@@ -29,6 +29,7 @@ constexpr Field fields[] = {
     FIELD(l2_hit), FIELD(l2_miss), FIELD(l2_wb), FIELD(l2_refill), FIELD(l2_wb_probe),
     FIELD(if_data), FIELD(if_take),
     FIELD(br_resolve), FIELD(br_btb_hit), FIELD(br_mispred),
+    FIELD(jal_resolve), FIELD(jal_btb_hit), FIELD(jalr_resolve),
     FIELD(mem_rd_delay), FIELD(mem_rd_wait), FIELD(mem_rd_row),
     FIELD(mem_wr_delay), FIELD(mem_wr_wait), FIELD(mem_wr_row),
     FIELD(ex_count), FIELD(full_stall), FIELD(div_stall), FIELD(mul_issue),
@@ -93,6 +94,7 @@ void report(const Core& cpu, const char* verdict) {
     if constexpr (rv64m)
         std::cout << " btb_hits=" << s.btb_hits << " btb_hit_mispred=" << s.btb_hit_mispred
                   << " jal=" << s.jal << " returns=" << s.returns
+                  << " jal_btb_hits=" << s.jal_btb_hits << " jal_redirects=" << s.jal_redirects
                   << " mul=" << s.multiplies << " div_rem=" << s.divides
                   << " full_stalls=" << s.full_stalls << " div_stalls=" << s.div_stalls
                   << " dc_hits=" << s.dc_hits << " dc_misses=" << s.dc_misses
@@ -128,6 +130,7 @@ int sc_main(int argc, char** argv) try {
         else if (key == "--split-store") cfg.split_store = true;
         else if (rv64m && key == "--ysyx-icache") cfg.cache = cfg.ysyx_icache = true;
         else if (rv64m && key == "--roi") roi = true;
+        else if (rv64m && key == "--no-jal-btb") cfg.jal_btb = false;
         else if (rv64m && key == "--dcache") cfg.dcache_mib = 4;
         else if (rv64m && key == "--l1d") cfg.l1d = true;
         else if (rv64m && key == "--l1d-blocking") cfg.l1d = cfg.l1_blocking = true;
@@ -191,7 +194,7 @@ int sc_main(int argc, char** argv) try {
             "usage: IMAGE.bin [--cache | --ysyx-icache] [--lines N] [--memory fixed|dram] "
             "[--l1d | --l1d-blocking] [--dcache | --dcache-mib N] [--dc-latency N] [--ram-mib N] [--roi] "
             "[--latency N] [--write-latency N] [--beat-gap N] [--split-store] "
-            "[--activate N --precharge N --turnaround N] [--bp N] [--max N] [--trace FILE]" :
+            "[--activate N --precharge N --turnaround N] [--bp N] [--no-jal-btb] [--max N] [--trace FILE]" :
             "usage: IMAGE.bin [--cache --latency N --lines N --split-store] [--bp N] [--max N] [--trace FILE]");
 #ifdef LOCKSTEP
     if (cfg.predictors != 32 || cfg.lines != 4)

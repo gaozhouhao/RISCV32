@@ -52,7 +52,7 @@ regression64: check64
 
 .PHONY: rv64im check64im regression64im
 rv64im: build/rv64imsc
-check64im: rv64im check-memory check-dcache check-interval check-l1d check-btb
+check64im: rv64im check-memory check-dcache check-interval check-l1d check-btb check-jal
 	bash tests/check64im.sh
 regression64im: check64im
 	bash tests/regression64im.sh
@@ -93,6 +93,12 @@ check-btb: rv64im
 	python3 tests/check_btb.py
 bench-btb: rv64im
 	python3 -B workloads/bench/run.py --btb --jobs $(BENCH_JOBS)
+
+.PHONY: check-jal bench-jal
+check-jal: rv64im
+	python3 tests/check_jal.py
+bench-jal: rv64im
+	python3 -B workloads/bench/run.py --jal --jobs $(BENCH_JOBS)
 
 BENCH_JOBS ?= 3
 check-interval: rv64im

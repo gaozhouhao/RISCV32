@@ -24,6 +24,7 @@ def table(header, body):
 
 def panel(name, data, label_name, baseline):
     rows, bars, events, cache, branches = [], [], [], [], []
+    jumps = []
     for program, label in NAMES.items():
         r = data[program, name]
         n = lambda key: int(r[key])
@@ -41,6 +42,10 @@ def panel(name, data, label_name, baseline):
                              f'{n("mispred")-n("btb_hit_mispred"):,}', f'{n("btb_hit_mispred"):,}',
                              f'{n("jal"):,}', f'{n("returns"):,}',
                              f'{n("jumps")-n("jal")-n("returns"):,}'])
+        if name.startswith("jal_"):
+            jumps.append([label, f'{n("jal"):,}', f'{n("jal_btb_hits"):,}',
+                          f'{n("jal_redirects"):,}', f'{n("jumps")-n("jal"):,}',
+                          f'{n("mispred"):,}', f'{n("redirects"):,}'])
         segments = []
         for title, color, keys in GROUPS:
             share = sum(map(pct, keys))
@@ -58,6 +63,9 @@ def panel(name, data, label_name, baseline):
     if branches:
         detail = "<h2>条件分支与无条件跳转</h2>" + table(
             ["程序", "条件分支标签命中率", "未命中且误判", "命中仍误判", "JAL", "典型返回", "其余 JALR"], branches)
+    if jumps:
+        detail = "<h2>控制流事件</h2>" + table(
+            ["程序", "JAL", "JAL 命中", "JAL 重定向", "JALR 重定向", "条件分支误判", "总重定向"], jumps)
     return f"""<section class="{name}">
     <h2>{label_name} · 提交与访存</h2>
     {table(["程序","IPC","提交指令","周期","相对基线","查询期间未提交","缺失处理占时"], rows)}
@@ -70,9 +78,10 @@ def panel(name, data, label_name, baseline):
     </section>"""
 
 
-def write_report(l1d=False, btb=False):
-    source = "btb.csv" if btb else "l1d.csv" if l1d else "runs.csv"
-    target = "btb.html" if btb else "l1d.html" if l1d else "report.html"
+def write_report(l1d=False, btb=False, jal=False):
+    stem = "jal" if jal else "btb" if btb else "l1d" if l1d else None
+    source = f"{stem}.csv" if stem else "runs.csv"
+    target = f"{stem}.html" if stem else "report.html"
     with (OUT/source).open() as f:
         data = {(row["program"], row["variant"]): row for row in csv.DictReader(f)}
     modes = CONFIG
@@ -109,6 +118,22 @@ def write_report(l1d=False, btb=False):
                              f'{100*misses/total("branches"):.3f}%', f"{1000*misses/count:.3f}"])
         intro += "</p>" + table(["BTB", "总周期", "IPC", "相对 32 项", "条件分支误判", "误判率", "MPKI"], overview)
         intro += "<p>仅统计实际执行的条件分支。未命中时预测顺序执行。JAL 和 JALR 始终重定向，单独计数。"
+    if jal:
+        modes = {"jal_off": "仅条件分支", "jal_on": "条件分支和 JAL"}
+        initial, baseline = "jal_on", "jal_off"
+        setup = "两组均使用 512 项直接映射 BTB、32 KiB 流水 I-cache、两拍流水 L1D、4 MiB L2 和 DRAM。"
+        intro = "启用 JAL 后与条件分支共享表项。JALR 保持执行时重定向。"
+        overview = []
+        base_cycles = sum(int(data[p, baseline]["cycles"]) for p in NAMES)
+        for key, label in modes.items():
+            def total(field):
+                return sum(int(data[p, key][field]) for p in NAMES)
+            cycles = total("cycles")
+            overview.append([label, f'{cycles:,}', f'{total("retired")/cycles:.5f}',
+                             f'{100*(base_cycles/cycles-1):+.3f}%', f'{total("jal_redirects"):,}',
+                             f'{total("mispred"):,}', f'{total("redirects"):,}'])
+        intro += "</p>" + table(["预测范围", "总周期", "IPC", "相对基线", "JAL 重定向", "条件分支误判", "总重定向"], overview)
+        intro += "<p>合计 IPC 按总提交数除以总周期计算。JAL 命中按取指时的标签匹配计数。"
     switches = "".join(f'<input type="radio" name="mode" id="{k}" {"checked" if k==initial else ""}>'
                        f'<label for="{k}">{v}</label>' for k, v in modes.items())
     rules = "".join(f"#{k}:checked ~ section.{k}{{display:block}}" for k in modes)

@@ -18,7 +18,7 @@
 
 独立的 [L1 D-cache 时序与面积实验](experiments/l1d/README.md) 比较了 Nangate45 下 16、32、64 KiB 各 2、4、8 路的命中路径，验证了 32 KiB 八路的两拍流水。用 `--l1d` 启用[两级数据缓存与流水 LSU](L1D.md)，用 `make bench-l1d` 比较五个整数负载。原 `--dcache` 配置保留用于对照。
 
-RV64IM 取指端默认使用 512 项直接映射 BTB，每项带两位饱和计数器。运行 `make bench-btb` 比较六种容量，运行 `make check-btb` 验证冲突和预测行为。详见 [分支预测实验](BTB.md)。
+RV64IM 默认由条件分支与 JAL 共享 512 项直接映射 BTB，JALR 仍在执行时重定向。`make bench-jal` 比较 JAL 预测开关，`make bench-btb` 复现仅预测条件分支时的六组容量实验。用 `make check-jal check-btb` 验证冲突和预测行为。详见 [分支预测实验](BTB.md)。
 
 ## RV64IM 执行单元
 
@@ -131,7 +131,8 @@ build/rv32sc build/cache/pipeline.bin --cache --latency 8
 | `--dcache` 或 `--dcache-mib N` | 仅 RV64IM，启用 4 MiB 或显式指定容量，0 关闭，支持 1 至 64 MiB 的 2 次幂 |
 | `--dc-latency N` | 仅 RV64IM，数据缓存查询周期数，默认 8，最小 2 |
 | `--ram-mib N` | 仅 RV64IM，将物理 RAM 设为 1 至 2048 MiB，需与镜像链接地址和栈位置匹配 |
-| `--bp N` | [条件分支 BTB](BTB.md) 项数，RV64IM 默认 512，RV32E 与 RV64I 默认 32。0 表示总预测顺序执行 |
+| `--bp N` | [BTB](BTB.md) 项数，RV64IM 默认 512，RV32E 与 RV64I 默认 32。0 关闭预测 |
+| `--no-jal-btb` | 仅 RV64IM。关闭 JAL 预测，保留条件分支预测 |
 | `--split-store` | 外部 RAM 先接收 AW，下一拍接收 W，RV32E 可复现写通道死锁，RV64 验证分拍完成 |
 | `--max N` | 最大执行周期，默认 10000000 |
 | `--trace FILE` | 将逐拍信号写入 CSV，会覆盖同名文件 |
