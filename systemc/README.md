@@ -32,6 +32,10 @@ RV64IM 可用 `--gshare --ghr 12 --pht 8192` 试验独立的方向表。`make ch
 
 `--shadow-rob` 开启 16 项影子重排序缓冲区。`--check-shadow-rob` 额外运行一个关闭观察的实例做逐拍对照。`make rob-demo` 生成可逐拍查看的 `build/rob/rob.html`，`make bench-rob` 跑五个开源负载。详见[接口、队列结构和完成与提交的区别](ROB.md)。
 
+## RV64IM 执行单元写回 ROB
+
+`--rob-wb 2` 使用两个 64 位结果写端口。可选 1、2 或 3 个端口，与影子模式互斥。原 W 级仍控制顺序提交。`make check-rob-wb` 逐拍检查仲裁和重试，`make bench-rob-wb` 比较五个开源负载。详见[写回接口与 IPC 结果](ROB_WRITEBACK.md)。
+
 ## RV64IM 执行单元
 
 ```bash
