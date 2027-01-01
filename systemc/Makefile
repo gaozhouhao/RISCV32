@@ -52,7 +52,7 @@ regression64: check64
 
 .PHONY: rv64im check64im regression64im
 rv64im: build/rv64imsc
-check64im: rv64im check-memory check-dcache check-interval check-l1d check-btb check-jal check-gshare check-predictors check-loop check-banks check-rob
+check64im: rv64im check-memory check-dcache check-interval check-l1d check-btb check-jal check-gshare check-predictors check-loop check-banks check-rob check-rob-wb
 	bash tests/check64im.sh
 regression64im: check64im
 	bash tests/regression64im.sh
@@ -125,7 +125,7 @@ bench-banks: rv64im
 	python3 -B workloads/bench/banks.py --jobs $(BENCH_JOBS)
 
 .PHONY: check-rob bench-rob rob-demo
-build/rob/queue-test: tests/shadow_rob_test.cpp rob.hpp model.hpp
+build/rob/queue-test: tests/shadow_rob_test.cpp shadow_rob.hpp rob.hpp model.hpp
 	mkdir -p $(@D)
 	$(CXX) -std=c++17 $(CXXFLAGS) -Wall -Wextra -Wpedantic -DNPC_RV64 -DNPC_RV64M -I. $< -o $@
 check-rob: rv64im build/rob/queue-test
@@ -135,6 +135,12 @@ rob-demo: check-rob
 	python3 -B tests/rob_demo.py
 bench-rob: rv64im
 	python3 -B workloads/bench/rob.py --jobs $(BENCH_JOBS)
+
+.PHONY: check-rob-wb bench-rob-wb
+check-rob-wb: rv64im
+	python3 -B tests/check_rob_wb.py
+bench-rob-wb: rv64im
+	python3 -B workloads/bench/rob_wb.py --jobs $(BENCH_JOBS)
 
 BENCH_JOBS ?= 3
 check-interval: rv64im

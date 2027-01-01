@@ -1,5 +1,5 @@
 // Exercise states unreachable with today's four-entry execution queue.
-#include "rob.hpp"
+#include "shadow_rob.hpp"
 #include <cassert>
 #include <iostream>
 
@@ -15,7 +15,7 @@ template<class F> void reject(F invalid_event) {
 }
 
 int main() {
-    Rob rob;
+    ShadowRob rob;
     RobStats stats;
     Sample wb{};
     wb.commit = wb.wen = 1;
@@ -55,4 +55,36 @@ int main() {
     assert(!rob.size() && !rob.valid() && !rob.done());
     reject([&] { finish(0); });
     std::cout << "PASS shadow ROB full, wrap, reuse, reset and rejected bad events\n";
+
+    // Two writers, one port. Denied data stays unready, a branch can
+    // complete in parallel and the subsequent W read must use stored data.
+    stats = {};
+    rob.begin(1, 1);
+    const unsigned a = push();
+    rob.issue(a, base, wb.inst, Op::Imm, wb.npc, 0);
+    rob.end(stats, 1);
+    rob.begin(2, 1);
+    const unsigned b = push();
+    rob.issue(b, base, wb.inst, Op::Imm, wb.npc, 0);
+    rob.end(stats, 2);
+    rob.begin(3, 1);
+    const unsigned c = rob.allocate(base, 0x63, Op::Branch, 0);
+    rob.issue(c, base, 0x63, Op::Branch, wb.npc, 0);
+    const bool first = rob.complete(a, Op::Imm, base, 1);
+    const bool second = rob.complete(b, Op::Imm, base, 2);
+    const bool branch = rob.complete(c, Op::Branch, base, 0);
+    assert(first && !second && branch && rob.done() == 5);
+    reject([&] { finish(b); }); // duplicate request on one edge
+    rob.end(stats, 3);
+    rob.begin(4, 1);
+    assert(rob.read_result(a, 0xdead) == 1);
+    pop(a);
+    reject([&] { rob.read_result(b, 2); });
+    reject([&] { rob.end(stats, 2); }); // missing retry
+    rob.complete(b, Op::Imm, base, 2);
+    rob.end(stats, 2);
+    rob.begin(5, 1);
+    assert(rob.read_result(b, 0xdead) == 2);
+    assert(stats.produced == 2 && stats.writes == 2 && stats.deferrals == 1);
+    std::cout << "PASS bounded ROB writes, retry, status-only completion and data read\n";
 }

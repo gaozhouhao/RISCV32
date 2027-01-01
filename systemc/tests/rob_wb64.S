@@ -1,5 +1,5 @@
 # Keep the code and data hot. DIVU 7/7 takes 5 cycles, MUL takes 3.
-# The fifth disjoint ALU instruction can issue as the full EX queue drains.
+# The fifth instruction uses both forwarded results on the same edge.
 .globl _start
 _start:
     li a0, 1
