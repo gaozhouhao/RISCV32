@@ -985,6 +985,42 @@ void Core::advance_im_fetch(State& n, const Prediction& prediction) {
     }
 }
 
+// Observe the existing edge after all pipeline decisions, before commit
+// mutates the CSRs. The only pipeline field written here is the shadow tag.
+void Core::observe_rob(State& n, const Slot& u, uint64_t now) {
+    rob.begin(now);
+    if (u.valid) {
+        rob.issue(u.rob_id, u.pc, u.inst, u.op, u.next, u.cause);
+        if (!u.memory() && u.op != Op::Mul && u.op != Op::Div &&
+            u.op != Op::FenceI && u.op != Op::Csr)
+            rob.complete(u.rob_id, u.op, u.pc, u.result);
+    }
+    // Never expose the host-computed multiply/divide result before its
+    // simulated completion edge, even when an older instruction blocks WB.
+    for (const auto& x : s.x)
+        if (x.valid && x.ready_at == now && (x.op == Op::Mul || x.op == Op::Div))
+            rob.complete(x.rob_id, x.op, x.pc, x.result);
+    // All cache, split-beat and MMIO paths converge on the new WB slot.
+    if (n.w.valid && (n.w.memory() || n.w.op == Op::FenceI))
+        rob.complete(n.w.rob_id, n.w.op, n.w.pc, n.w.result);
+
+    const auto& w = s.w;
+    if (w.valid) {
+        if (w.op == Op::Csr)
+            rob.complete(w.rob_id, w.op, w.pc, csr_read(w.inst >> 20));
+        rob.retire(w.rob_id, w.op, w.cause, tvec, epc, sample);
+        if (w.control()) rob.squash_younger();
+    }
+    if (sample.f_valid && sample.f_ready) {
+        auto& d = n.d;
+        d.rob_id = rob.allocate(d.pc, d.inst, d.op, d.write ? d.rd() : 0);
+    }
+    // An outstanding memory operation owns W even when W.valid is low.
+    unsigned live = n.d.valid + n.tag.valid + n.data.valid + (n.w.valid || n.lsu != Free);
+    for (const auto& x : n.x) live += x.valid;
+    rob.end(stats.rob, live);
+}
+
 void Core::tick() {
     if (reset.read()) {
         s = State{};
@@ -997,6 +1033,7 @@ void Core::tick() {
         status = 0x1800;
         tvec = epc = cause = 0;
         stats = {};
+        if (cfg.shadow_rob) rob.reset();
         uart.clear();
         if (rv64) counter = 0;
         else ++counter; // The RV32 RTL counts even on reset edges.
@@ -1223,6 +1260,7 @@ void Core::tick() {
         if (cfg.predictor != Predictor::Btb) advance_history(n, branch, taken);
     } else advance_fetch(n, response_ready);
     if (branch || (jal && predict_jal)) train(result, taken);
+    if (cfg.shadow_rob) observe_rob(n, result, now);
     commit();
     if (!(rv64 && w.valid && w.csr_write && (w.inst >> 20) == 0xb00)) ++counter;
     s = n;

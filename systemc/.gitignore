@@ -17,3 +17,4 @@ build/
 !workloads/bench/gshare.html
 !workloads/bench/predictors.html
 !workloads/bench/banks.html
+!tests/rob.html

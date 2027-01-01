@@ -4,6 +4,7 @@
 #include "loop_predictor.hpp"
 #include "memory_timing.hpp"
 #include "dcache.hpp"
+#include "shadow_rob.hpp"
 #include <systemc>
 
 namespace rv {
@@ -12,6 +13,7 @@ public:
     sc_core::sc_in<bool> clk{"clk"}, reset{"reset"};
     Sample sample;
     Stats stats;
+    const ShadowRob& shadow() const { return rob; }
     std::string uart;
 
 #if SC_VERSION_MAJOR < 3
@@ -20,8 +22,6 @@ public:
     Core(sc_core::sc_module_name name, Config cfg, const std::vector<Beat>& image);
 
 private:
-    enum class Op { Alu, Imm, Lui, Auipc, Jal, Jalr, Branch, Load, Store,
-                    Mul, Div, Csr, Mret, FenceI, Trap, Nop };
     struct Direction {
         DirectionTables::Lookup lookup;
         bool use_loop{}, loop_taken{};
@@ -32,6 +32,7 @@ private:
         Direction direction;
         bool valid{}, write{}, csr_write{}, use1{}, use2{}, word_op{}, btb_hit{};
         Op op = Op::Nop;
+        uint8_t rob_id{}; // observer tag only, never used for execution
         Beat inst{};
         Word pc{}, pred{}, imm{}, cause{};
         Word result{}, next{}, addr{}, a{}, b{};
@@ -91,6 +92,7 @@ private:
     };
     struct Line { bool valid{}; Word number{}; std::array<Beat, 4> data{}; };
     Config cfg;
+    ShadowRob rob;
     Memory ram;
     DCache dc;
     L1Data l1;
@@ -123,6 +125,7 @@ private:
     void advance_store(State& next);
     void advance_fetch(State& next, bool response_ready);
     void advance_im_fetch(State& next, const Prediction& prediction);
+    void observe_rob(State& next, const Slot& issued, uint64_t now);
     void tick();
 };
 } // namespace rv

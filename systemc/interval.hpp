@@ -1,15 +1,31 @@
 #pragma once
 #include "model.hpp"
+#include <algorithm>
 #include <iostream>
 #include <stdexcept>
 
 namespace rv {
+inline void report_rob(std::ostream& out, const RobStats& last, const RobStats& first,
+                       unsigned peak) {
+    if (!last.allocated) return;
+    out << " rob_start=" << first.live << " rob_live=" << last.live << " rob_peak=" << peak
+        << " rob_allocated=" << last.allocated - first.allocated
+        << " rob_completed=" << last.completed - first.completed
+        << " rob_checked=" << last.checked - first.checked
+        << " rob_squashed=" << last.squashed - first.squashed
+        << " rob_occupancy=" << last.occupancy - first.occupancy
+        << " rob_full=" << last.full - first.full
+        << " rob_head_wait=" << last.head_wait - first.head_wait
+        << " rob_younger_ready=" << last.younger_ready - first.younger_ready;
+}
+
 // Passive monitor of a single interval between retired SLTI x0,x0,hint
 // markers. Keep the simulator's global cycle counter and all timing intact.
 class Interval {
     static constexpr Beat start = 0x6a102013, stop = 0x6a202013;
     bool active{}, complete{}, recovering{};
     Stats first{}, last{};
+    unsigned rob_peak{};
     uint64_t issue{}, refill{}, redirect{}, front{};
     uint64_t queue_mem{}, queue_ex{}, load_raw{}, md_raw{}, div_busy{}, other{};
     uint64_t dc_lookup{}, dc_extra{}, lsu_other{}, branch_recovery{}, jump_recovery{};
@@ -59,6 +75,7 @@ public:
             else if (p.dc_lookup) ++dc_lookup;
             else ++dc_extra;
         }
+        rob_peak = std::max(rob_peak, s.rob.live);
         last = s;
     }
 
@@ -94,6 +111,7 @@ public:
         VALUE(md_raw); VALUE(div_busy); VALUE(other); VALUE(dc_lookup);
         VALUE(dc_extra); VALUE(lsu_other);
 #undef VALUE
+        report_rob(out, last.rob, first.rob, rob_peak);
         out << '\n';
     }
 };

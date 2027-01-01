@@ -5,6 +5,7 @@
 #include <fstream>
 #include <iomanip>
 #include <iostream>
+#include <memory>
 #include <stdexcept>
 
 namespace {
@@ -43,22 +44,20 @@ constexpr Field fields[] = {
 };
 #undef FIELD
 
-#ifdef LOCKSTEP
-bool compare(uint64_t cycle, const Sample& sc, const Sample& rtl) {
+bool compare(uint64_t cycle, const Sample& sc, const Sample& ref) {
     auto fail = [&](std::string name, Word a, Word b) {
         std::cerr << "Mismatch cycle=" << cycle << " field=" << name << std::hex
-                  << " SC=0x" << a << " RTL=0x" << b << " fetch=0x" << rtl.fetch_pc
-                  << " commit_pc=0x" << rtl.pc << std::dec << '\n';
+                  << " SC=0x" << a << " reference=0x" << b << " fetch=0x" << ref.fetch_pc
+                  << " commit_pc=0x" << ref.pc << std::dec << '\n';
         return false;
     };
     for (auto f : fields)
-        if (sc.*f.ptr != rtl.*f.ptr) return fail(f.name, sc.*f.ptr, rtl.*f.ptr);
+        if (sc.*f.ptr != ref.*f.ptr) return fail(f.name, sc.*f.ptr, ref.*f.ptr);
     for (unsigned i = 0; i < register_count; ++i)
-        if (sc.regs[i] != rtl.regs[i])
-            return fail("x" + std::to_string(i), sc.regs[i], rtl.regs[i]);
+        if (sc.regs[i] != ref.regs[i])
+            return fail("x" + std::to_string(i), sc.regs[i], ref.regs[i]);
     return true;
 }
-#endif
 
 std::vector<Beat> read_image(const std::string& path, size_t capacity) {
     std::ifstream file(path, std::ios::binary | std::ios::ate);
@@ -122,6 +121,7 @@ void report(const Core& cpu, const char* verdict) {
                   << " l2_misses=" << s.l2_misses << " l2_refills=" << s.l2_refills
                   << " l2_writebacks=" << s.l2_writebacks << " l2_wb_hits=" << s.l2_wb_hits
                   << " l2_wb_misses=" << s.l2_wb_misses;
+    report_rob(std::cout, s.rob, {}, s.rob.peak);
     std::cout << " a0=" << cpu.sample.regs[10] << '\n';
 }
 } // namespace
@@ -140,6 +140,7 @@ int sc_main(int argc, char** argv) try {
 #endif
     uint64_t limit = 10000000;
     bool roi = false, explicit_size = false, wbuf_set = false;
+    bool check_shadow = false;
     Interval monitor;
     bool read_set = false, write_set = false, row_options = false;
     std::string path, trace;
@@ -149,6 +150,8 @@ int sc_main(int argc, char** argv) try {
         else if (key == "--split-store") cfg.split_store = true;
         else if (rv64m && key == "--ysyx-icache") cfg.cache = cfg.ysyx_icache = true;
         else if (rv64m && key == "--roi") roi = true;
+        else if (rv64m && key == "--shadow-rob") cfg.shadow_rob = true;
+        else if (rv64m && key == "--check-shadow-rob") cfg.shadow_rob = check_shadow = true;
         else if (rv64m && key == "--no-jal-btb") cfg.jal_btb = false;
         else if (rv64m && key == "--gshare") select_predictor(Predictor::Gshare);
         else if (rv64m && (key == "--ghr" || key == "--pht") && i + 1 < argc) {
@@ -259,6 +262,7 @@ int sc_main(int argc, char** argv) try {
         throw std::runtime_error(rv64m ?
             "usage: IMAGE.bin [--cache | --ysyx-icache] [--lines N] [--memory fixed|dram] "
             "[--l1d | --l1d-blocking] [--dcache | --dcache-mib N] [--dc-latency N] [--ram-mib N] [--roi] "
+            "[--shadow-rob | --check-shadow-rob] "
             "[--latency N] [--write-latency N] [--beat-gap N] [--split-store] "
             "[--activate N --precharge N --turnaround N] [--bp N] [--no-jal-btb] "
             "[--gshare] [--ghr N] [--pht N] [--tage KiB | --tournament KiB] [--bp-late] [--loop N] [--bp-1rw] "
@@ -281,6 +285,9 @@ int sc_main(int argc, char** argv) try {
         csv.open(trace);
         csv << "cycle";
         for (auto field : fields) csv << ',' << field.name;
+        if (cfg.shadow_rob)
+            csv << ",rob_head,rob_tail,rob_count,rob_valid,rob_done,rob_alloc,rob_issue,"
+                   "rob_complete,rob_retire,rob_squash,rob_alloc_inst,rob_alloc_rd";
         csv << '\n';
     }
 #ifdef LOCKSTEP
@@ -292,15 +299,38 @@ int sc_main(int argc, char** argv) try {
     Core cpu("core", cfg, image);
     cpu.clk(clock);
     cpu.reset(reset);
+    std::unique_ptr<Core> reference;
+    if (check_shadow) {
+        auto baseline = cfg;
+        baseline.shadow_rob = false;
+        reference = std::make_unique<Core>("unobserved", baseline, image);
+        reference->clk(clock);
+        reference->reset(reset);
+    }
     sc_start(period * reset_edges);
     reset.write(false);
     for (uint64_t cycle = 1; cycle <= limit; ++cycle) {
         sc_start(period);
         const Sample& p = cpu.sample;
+        if (reference) {
+            const auto& q = reference->sample;
+            if (!compare(cycle, p, q)) return 3;
+            if (p.raw_load != q.raw_load || p.raw_md != q.raw_md || p.lsu_busy != q.lsu_busy ||
+                p.dc_lookup != q.dc_lookup || p.ic_refill != q.ic_refill)
+                throw std::logic_error("interval signals differ at cycle " + std::to_string(cycle));
+        }
         if (roi) monitor.observe(p, cpu.stats);
         if (csv.is_open()) {
             csv << cycle;
             for (auto field : fields) csv << ',' << p.*field.ptr;
+            if (cfg.shadow_rob) {
+                const auto& r = cpu.shadow();
+                const auto& e = r.edge();
+                csv << ',' << r.head() << ',' << r.tail() << ',' << r.size()
+                    << ',' << r.valid() << ',' << r.done() << ',' << e.alloc << ',' << e.issue
+                    << ',' << e.complete << ',' << e.retire << ',' << e.squash
+                    << ',' << e.alloc_inst << ',' << e.alloc_rd;
+            }
             csv << '\n';
         }
 #ifdef LOCKSTEP
@@ -313,6 +343,10 @@ int sc_main(int argc, char** argv) try {
 #ifdef LOCKSTEP
             rtl_finish();
 #endif
+            if (reference && cpu.uart != reference->uart)
+                throw std::logic_error("shadow comparison UART mismatch");
+            if (cfg.shadow_rob && (cpu.shadow().size() || cpu.stats.rob.checked != cpu.stats.retired))
+                throw std::logic_error("shadow ROB did not drain at exit");
             if (roi && !p.regs[10]) monitor.report(std::cout);
             report(cpu, p.regs[10] ? "BAD_TRAP" : "PASS");
             return p.regs[10] ? 1 : 0;

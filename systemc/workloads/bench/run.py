@@ -31,13 +31,13 @@ def values(line):
     return dict(item.split("=") for item in line.decode().split()[1:])
 
 
-def measure(task, gshare=None, *, predictor_flags=()):
+def measure(task, gshare=None, *, predictor_flags=(), simulator="build/rv64imsc"):
     name, variant = task
     path = OUT / name
     hierarchy = variant not in CASES
     changes = {**CASES, **BTB_CASES, **JAL_CASES, "l1d": {}, "l1d-blocking": {}}
     config = {**BASE, **changes[variant]}
-    args = ["build/rv64imsc", path/"run.bin", "--roi", "--cache", "--memory", "dram",
+    args = [simulator, path/"run.bin", "--roi", "--cache", "--memory", "dram",
             "--ram-mib", "64", "--max", "500000000"]
     for key, value in config.items():
         args += ["--"+key.replace("_", "-"), str(value)]

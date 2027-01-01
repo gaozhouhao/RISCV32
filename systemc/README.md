@@ -28,6 +28,10 @@ RV64IM 可用 `--gshare --ghr 12 --pht 8192` 试验独立的方向表。`make ch
 
 `make bench-banks` 比较 4 KiB 两拍 TAGE 的多 Bank 单端口 SRAM、训练写缓冲与冗余写消除。`make check-banks` 检查每拍端口、合并、转发和提交。参见[配置与 IPC 实测](BANKS.md)。
 
+## RV64IM 影子 ROB
+
+`--shadow-rob` 开启 16 项影子重排序缓冲区。`--check-shadow-rob` 额外运行一个关闭观察的实例做逐拍对照。`make rob-demo` 生成可逐拍查看的 `build/rob/rob.html`，`make bench-rob` 跑五个开源负载。详见[接口、队列结构和完成与提交的区别](ROB.md)。
+
 ## RV64IM 执行单元
 
 ```bash

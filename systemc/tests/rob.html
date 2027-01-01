@@ -1,0 +1,114 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>16 项影子 ROB · 逐拍回放</title>
+<style>
+*{box-sizing:border-box}
+body{margin:0;background:#f0f4f6;color:#183445;font:15px/1.55 system-ui,sans-serif;font-variant-numeric:tabular-nums}
+main{max-width:1080px;margin:auto;padding:24px 16px}
+h1,h2,p{margin:0 0 8px}h1{font-size:clamp(24px,4vw,32px)}h2{font-size:17px}
+header small{letter-spacing:1.5px;color:#15685f;font-weight:bold}p,small{color:#436073}
+section{background:white;border:1px solid #dce5ea;padding:16px;border-radius:13px;margin:12px 0}
+button{cursor:pointer;background:white;color:inherit;font:inherit;border:1px solid #becfd8;border-radius:7px;padding:5px 10px}
+button:hover,button:focus-visible{border-color:#247d87;box-shadow:0 0 0 2px #81ccce}
+button:disabled{opacity:.5;cursor:default}#play{background:#164158;color:white}
+.row{display:flex;align-items:center;flex-wrap:wrap;gap:8px}
+#cycle{min-width:155px;font-size:19px}input{accent-color:#147970;flex:1;min-width:150px}
+#jump{margin-top:12px;font-size:14px}#readout{margin-left:auto;font-weight:600;color:#226260}
+#slots{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:7px;margin:12px 0}
+#slots button{height:90px;text-align:left;min-width:0;padding:6px 10px}
+#slots button:disabled{opacity:1;border-color:#e3eaed;background:#f5f8f9;color:#69808a}
+#slots button.pick{outline:2px solid #14566b;outline-offset:1px}
+#slots b{float:right;font-size:12px;color:#17485e}
+#slots code{display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:14px}
+#slots small{font-size:12px}#slots .exec{background:#fff0d3;border-color:#ffca76}
+#slots .ready{background:#daf3eb;border-color:#8ad1bc}#slots .wait{background:#e5ecff;border-color:#a8b9e8}
+#why{background:#eff6f8;border-left:4px solid #2d7888;padding:10px;color:#173b4e;margin:0}
+#events{display:grid;grid-template-columns:repeat(5,1fr);gap:4px;margin-top:12px}
+#events button{display:block;margin:3px 0;padding:2px 6px;font-size:14px}
+#path{display:flex;flex-wrap:wrap;gap:7px;margin:10px 0}
+#path button{background:#f0f5f7}#path .now{background:#17485e;color:white}
+@media(max-width:660px){#slots{grid-template-columns:repeat(2,minmax(0,1fr))}#events{grid-template-columns:repeat(3,1fr)}
+main{padding:14px 8px}section{padding:10px}#readout{margin-left:0}input{flex-basis:100%}}
+</style>
+<main>
+<header><small>RV64IM SYSTEMC　/　V1　/　真实逐拍轨迹</small>
+<h1>16 项影子 ROB 如何跟踪一条指令</h1>
+<p>先看乘法完成时的队头，再跳到除法完成和顺序提交。点击一个槽位，可以沿着同一条动态指令查看它在各阶段的周期。</p></header>
+<section>
+<div class="row"><strong id="cycle"></strong><button id="prev">上一拍</button><button id="play">播放</button><button id="next">下一拍</button>
+<input id="slider" type="range" min="1" aria-label="选择周期"></div>
+<div class="row" id="jump"></div>
+</section>
+<section>
+<div class="row"><h2>时钟沿后的 16 个槽位</h2><span id="readout"></span></div>
+<small>Head 指向最老指令，Tail 指向下一次分配位置。槽位 15 之后回到 0。蓝色代表待发射，橙色代表已发射未完成，绿色代表已完成待提交。</small>
+<div id="slots"></div>
+<p id="why"></p>
+<div id="events"></div>
+</section>
+<section>
+<h2>所选指令的全程记录</h2>
+<code id="instruction"></code><div id="path"></div>
+<small id="result"></small>
+</section>
+<footer><small>数据来自 tests/m_pipeline.S 的独立测试，使用 --cache --lines 2048 --l1d。完成位记录结果何时可用。写寄存器、访存和提交仍由原流水线控制。键盘左右方向键可切换周期。</small></footer>
+</main>
+<script>
+const {ops,frames}=__TRACE__;
+const el=id=>document.getElementById(id);
+const labels={alloc:'分配',issue:'发射',complete:'完成',retire:'提交',squash:'撤销'};
+const div=ops.findIndex(x=>x.asm.startsWith('divu ')),mul=ops.findIndex(x=>x.asm.startsWith('mul '));
+const squash=ops.findIndex(x=>x.squash),wrap=ops.findIndex((x,i)=>i>0&&x.tag===0);
+const preset=[['除法发射',div,'issue'],['乘法先完成',mul,'complete'],['除法完成',div,'complete'],
+              ['队头提交',div,'retire'],['编号回绕',wrap,'alloc'],['异常撤销',squash,'squash']];
+el('jump').innerHTML=preset.map(([name,i,k])=>`<button data-index="${i}" data-cycle="${ops[i][k]}">${name}</button>`).join('');
+let selected=mul,n=ops[mul].complete,timer;
+el('slider').max=frames.length;
+function view(){
+  const f=frames[n-1],head=ops[f.slots[f.head]],op=ops[selected];
+  const ready=x=>x.complete<=n;
+  const finished=f.slots.filter(i=>i!==null&&ready(ops[i])).length;
+  el('cycle').textContent=`第 ${n} / ${frames.length} 拍`;
+  el('slider').value=n; el('prev').disabled=n===1;el('next').disabled=n===frames.length;
+  el('readout').textContent=`占用 ${f.count} / 16　已完成 ${finished}　Head ${f.head}　Tail ${f.tail}`;
+  el('slots').innerHTML=f.slots.map((id,t)=>{
+    const tag=`<b>${t===f.head?'Head ':''}${t===f.tail?'Tail':''}</b>${String(t).padStart(2,'0')}`;
+    if(id===null)return `<button disabled>${tag}<code>空闲</code><small>—</small></button>`;
+    const x=ops[id],status=ready(x)?'ready':x.issue<=n?'exec':'wait';
+    const msg={ready:'已完成',exec:'执行中',wait:'待发射'}[status];
+    return `<button data-index="${id}" class="${status} ${id===selected?'pick':''}">${tag}<code>${x.asm}</code><small>${msg} · 第 ${x.alloc} 拍分配</small></button>`;
+  }).join('');
+  el('why').textContent=f.squash.length?'异常处理撤销了已经分配、尚未发射的年轻指令。':!head?'队列为空，Head 与 Tail 重合。':
+    ready(head)?'队头已经完成，等待原流水线的提交信号。完成位本身不能让影子 ROB 写寄存器。':
+    finished?`队头 ${head.asm} 尚未完成，后面有 ${finished} 条指令已经完成。它们还需要等待顺序提交。`:
+    `队头 ${head.asm} 尚未完成。`;
+  el('events').innerHTML=Object.entries(labels).map(([k,title])=>`<div><small>本拍${title}</small>${f[k].map(i=>`<button data-index="${i}">#${ops[i].tag} ${ops[i].asm.split(' ')[0]}</button>`).join('')||'<div>—</div>'}</div>`).join('');
+  el('instruction').textContent=`动态指令 ${selected+1}　槽位 ${op.tag}　${op.pc}　${op.asm}`;
+  el('path').innerHTML=Object.entries(labels).filter(([k])=>op[k]).map(([k,title])=>
+    `<button class="${op[k]===n?'now':''}" data-cycle="${op[k]}">${title} · 第 ${op[k]} 拍</button>`).join('');
+  el('result').textContent=op.squash?'已撤销，不会提交。':op.value?`第 ${op.retire} 拍写入 x${op.rd}，结果为 ${op.value}。`:'这条指令提交时没有写通用寄存器。';
+}
+function stop(){clearInterval(timer);timer=null;el('play').textContent='播放'}
+function go(x){stop();n=Math.max(1,Math.min(x,frames.length));view()}
+el('play').onclick=()=>{
+  if(timer){stop();return}
+  if(n===frames.length)n=0;
+  el('play').textContent='暂停';
+  timer=setInterval(()=>{n++;view();if(n===frames.length)stop()},400);
+};
+el('prev').onclick=()=>go(n-1);el('next').onclick=()=>go(n+1);
+el('slider').oninput=e=>go(+e.target.value);
+document.addEventListener('click',e=>{
+  const b=e.target.closest('button[data-cycle],button[data-index]');
+  if(!b)return;
+  if(b.dataset.index!==undefined)selected=+b.dataset.index;
+  go(b.dataset.cycle?+b.dataset.cycle:n);
+});
+document.addEventListener('keydown',e=>{
+  if(e.key==='ArrowLeft'||e.key==='ArrowRight'){e.preventDefault();go(n+(e.key==='ArrowLeft'?-1:1))}
+});
+view();
+</script>
+</html>
