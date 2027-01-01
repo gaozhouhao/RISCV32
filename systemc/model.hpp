@@ -32,6 +32,8 @@ enum class Predictor { Btb, Gshare, Tournament, Tage };
 
 struct Config {
     bool shadow_rob = false;
+    unsigned rob_wb_ports{};
+    bool uses_rob() const { return shadow_rob || rob_wb_ports; }
     bool cache = false;
     bool l1d = false; // 32 KiB pipelined L1 in front of the MiB cache
     bool l1_blocking = false; // comparison with a single issued request
@@ -91,6 +93,9 @@ struct RobStats {
     uint64_t allocated{}, completed{}, checked{}, squashed{}, occupancy{};
     uint64_t head_wait{}, younger_ready{}, full{};
     unsigned live{}, peak{};
+    unsigned ports{}, pending{};
+    std::array<uint64_t, 5> arrivals{}; // ALU, MUL, DIV, LSU (or CSR)
+    uint64_t produced{}, writes{}, deferrals{}, conflicts{}, x_blocked{};
 };
 
 struct Stats {

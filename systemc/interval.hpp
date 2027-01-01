@@ -17,6 +17,16 @@ inline void report_rob(std::ostream& out, const RobStats& last, const RobStats& 
         << " rob_full=" << last.full - first.full
         << " rob_head_wait=" << last.head_wait - first.head_wait
         << " rob_younger_ready=" << last.younger_ready - first.younger_ready;
+    if (last.ports) {
+        out << " wb_ports=" << last.ports << " wb_start=" << first.pending
+            << " wb_pending=" << last.pending << " wb_produced=" << last.produced - first.produced
+            << " wb_writes=" << last.writes - first.writes
+            << " wb_deferrals=" << last.deferrals - first.deferrals
+            << " wb_conflicts=" << last.conflicts - first.conflicts
+            << " wb_x_blocked=" << last.x_blocked - first.x_blocked;
+        for (unsigned i = 0; i < last.arrivals.size(); ++i)
+            out << " wb_new" << i << "=" << last.arrivals[i] - first.arrivals[i];
+    }
 }
 
 // Passive monitor of a single interval between retired SLTI x0,x0,hint

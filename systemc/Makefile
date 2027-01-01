@@ -125,7 +125,7 @@ bench-banks: rv64im
 	python3 -B workloads/bench/banks.py --jobs $(BENCH_JOBS)
 
 .PHONY: check-rob bench-rob rob-demo
-build/rob/queue-test: tests/shadow_rob_test.cpp shadow_rob.hpp model.hpp
+build/rob/queue-test: tests/shadow_rob_test.cpp rob.hpp model.hpp
 	mkdir -p $(@D)
 	$(CXX) -std=c++17 $(CXXFLAGS) -Wall -Wextra -Wpedantic -DNPC_RV64 -DNPC_RV64M -I. $< -o $@
 check-rob: rv64im build/rob/queue-test

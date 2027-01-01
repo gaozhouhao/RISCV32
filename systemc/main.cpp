@@ -152,7 +152,11 @@ int sc_main(int argc, char** argv) try {
         else if (rv64m && key == "--roi") roi = true;
         else if (rv64m && key == "--shadow-rob") cfg.shadow_rob = true;
         else if (rv64m && key == "--check-shadow-rob") cfg.shadow_rob = check_shadow = true;
-        else if (rv64m && key == "--no-jal-btb") cfg.jal_btb = false;
+        else if (rv64m && key == "--rob-wb" && i+1 < argc) {
+            cfg.rob_wb_ports = number(argv[++i]);
+            if (!cfg.rob_wb_ports || cfg.rob_wb_ports > 3)
+                throw std::runtime_error("--rob-wb requires 1, 2 or 3 data write ports");
+        } else if (rv64m && key == "--no-jal-btb") cfg.jal_btb = false;
         else if (rv64m && key == "--gshare") select_predictor(Predictor::Gshare);
         else if (rv64m && (key == "--ghr" || key == "--pht") && i + 1 < argc) {
             select_predictor(Predictor::Gshare);
@@ -236,6 +240,8 @@ int sc_main(int argc, char** argv) try {
         throw std::runtime_error("choose either row or XOR interleaving");
     if ((wbuf_set || cfg.bp_no_elide || cfg.bp_row_banks || cfg.bp_xor_banks) && !cfg.bp_banks)
         throw std::runtime_error("buffer and banking options require --bp-banks");
+    if (cfg.rob_wb_ports && cfg.shadow_rob)
+        throw std::runtime_error("--rob-wb and shadow ROB modes are mutually exclusive");
     if (cfg.history_bits > 32)
         throw std::runtime_error("--ghr must be between 0 and 32");
     if (cfg.pht_entries < 2 || cfg.pht_entries > 65536 || (cfg.pht_entries & (cfg.pht_entries - 1)))
@@ -262,7 +268,7 @@ int sc_main(int argc, char** argv) try {
         throw std::runtime_error(rv64m ?
             "usage: IMAGE.bin [--cache | --ysyx-icache] [--lines N] [--memory fixed|dram] "
             "[--l1d | --l1d-blocking] [--dcache | --dcache-mib N] [--dc-latency N] [--ram-mib N] [--roi] "
-            "[--shadow-rob | --check-shadow-rob] "
+            "[--shadow-rob | --check-shadow-rob | --rob-wb N] "
             "[--latency N] [--write-latency N] [--beat-gap N] [--split-store] "
             "[--activate N --precharge N --turnaround N] [--bp N] [--no-jal-btb] "
             "[--gshare] [--ghr N] [--pht N] [--tage KiB | --tournament KiB] [--bp-late] [--loop N] [--bp-1rw] "
@@ -285,9 +291,11 @@ int sc_main(int argc, char** argv) try {
         csv.open(trace);
         csv << "cycle";
         for (auto field : fields) csv << ',' << field.name;
-        if (cfg.shadow_rob)
+        if (cfg.uses_rob())
             csv << ",rob_head,rob_tail,rob_count,rob_valid,rob_done,rob_alloc,rob_issue,"
                    "rob_complete,rob_retire,rob_squash,rob_alloc_inst,rob_alloc_rd";
+        if (cfg.rob_wb_ports)
+            csv << ",wb_request,wb_grant,wb_denied,wb_x_blocked";
         csv << '\n';
     }
 #ifdef LOCKSTEP
@@ -323,13 +331,15 @@ int sc_main(int argc, char** argv) try {
         if (csv.is_open()) {
             csv << cycle;
             for (auto field : fields) csv << ',' << p.*field.ptr;
-            if (cfg.shadow_rob) {
-                const auto& r = cpu.shadow();
+            if (cfg.uses_rob()) {
+                const auto& r = cpu.reorder_buffer();
                 const auto& e = r.edge();
                 csv << ',' << r.head() << ',' << r.tail() << ',' << r.size()
                     << ',' << r.valid() << ',' << r.done() << ',' << e.alloc << ',' << e.issue
                     << ',' << e.complete << ',' << e.retire << ',' << e.squash
                     << ',' << e.alloc_inst << ',' << e.alloc_rd;
+                if (cfg.rob_wb_ports)
+                    csv << ',' << e.request << ',' << e.grant << ',' << e.denied << ',' << e.x_blocked;
             }
             csv << '\n';
         }
@@ -345,8 +355,8 @@ int sc_main(int argc, char** argv) try {
 #endif
             if (reference && cpu.uart != reference->uart)
                 throw std::logic_error("shadow comparison UART mismatch");
-            if (cfg.shadow_rob && (cpu.shadow().size() || cpu.stats.rob.checked != cpu.stats.retired))
-                throw std::logic_error("shadow ROB did not drain at exit");
+            if (cfg.uses_rob() && (cpu.reorder_buffer().size() || cpu.stats.rob.checked != cpu.stats.retired))
+                throw std::logic_error("ROB did not drain at exit");
             if (roi && !p.regs[10]) monitor.report(std::cout);
             report(cpu, p.regs[10] ? "BAD_TRAP" : "PASS");
             return p.regs[10] ? 1 : 0;

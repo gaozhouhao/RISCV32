@@ -1,5 +1,5 @@
 // Exercise states unreachable with today's four-entry execution queue.
-#include "shadow_rob.hpp"
+#include "rob.hpp"
 #include <cassert>
 #include <iostream>
 
@@ -15,7 +15,7 @@ template<class F> void reject(F invalid_event) {
 }
 
 int main() {
-    ShadowRob rob;
+    Rob rob;
     RobStats stats;
     Sample wb{};
     wb.commit = wb.wen = 1;

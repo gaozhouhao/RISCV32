@@ -4,7 +4,7 @@
 #include "loop_predictor.hpp"
 #include "memory_timing.hpp"
 #include "dcache.hpp"
-#include "shadow_rob.hpp"
+#include "rob.hpp"
 #include <systemc>
 
 namespace rv {
@@ -13,7 +13,7 @@ public:
     sc_core::sc_in<bool> clk{"clk"}, reset{"reset"};
     Sample sample;
     Stats stats;
-    const ShadowRob& shadow() const { return rob; }
+    const Rob& reorder_buffer() const { return rob; }
     std::string uart;
 
 #if SC_VERSION_MAJOR < 3
@@ -32,7 +32,7 @@ private:
         Direction direction;
         bool valid{}, write{}, csr_write{}, use1{}, use2{}, word_op{}, btb_hit{};
         Op op = Op::Nop;
-        uint8_t rob_id{}; // observer tag only, never used for execution
+        uint8_t rob_id{}; // reservation tag in either ROB mode
         Beat inst{};
         Word pc{}, pred{}, imm{}, cause{};
         Word result{}, next{}, addr{}, a{}, b{};
@@ -92,7 +92,7 @@ private:
     };
     struct Line { bool valid{}; Word number{}; std::array<Beat, 4> data{}; };
     Config cfg;
-    ShadowRob rob;
+    Rob rob;
     Memory ram;
     DCache dc;
     L1Data l1;
@@ -125,7 +125,7 @@ private:
     void advance_store(State& next);
     void advance_fetch(State& next, bool response_ready);
     void advance_im_fetch(State& next, const Prediction& prediction);
-    void observe_rob(State& next, const Slot& issued, uint64_t now);
+    void finish_rob(State& next, const Slot& issued);
     void tick();
 };
 } // namespace rv

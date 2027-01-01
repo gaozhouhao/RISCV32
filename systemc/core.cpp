@@ -985,29 +985,20 @@ void Core::advance_im_fetch(State& n, const Prediction& prediction) {
     }
 }
 
-// Observe the existing edge after all pipeline decisions, before commit
-// mutates the CSRs. The only pipeline field written here is the shadow tag.
-void Core::observe_rob(State& n, const Slot& u, uint64_t now) {
-    rob.begin(now);
+// The newly issued ALU result is the youngest writeback candidate.
+// Its EX slot has already been reserved, even if all ports are busy.
+void Core::finish_rob(State& n, const Slot& u) {
     if (u.valid) {
         rob.issue(u.rob_id, u.pc, u.inst, u.op, u.next, u.cause);
         if (!u.memory() && u.op != Op::Mul && u.op != Op::Div &&
             u.op != Op::FenceI && u.op != Op::Csr)
             rob.complete(u.rob_id, u.op, u.pc, u.result);
     }
-    // Never expose the host-computed multiply/divide result before its
-    // simulated completion edge, even when an older instruction blocks WB.
-    for (const auto& x : s.x)
-        if (x.valid && x.ready_at == now && (x.op == Op::Mul || x.op == Op::Div))
-            rob.complete(x.rob_id, x.op, x.pc, x.result);
-    // All cache, split-beat and MMIO paths converge on the new WB slot.
-    if (n.w.valid && (n.w.memory() || n.w.op == Op::FenceI))
-        rob.complete(n.w.rob_id, n.w.op, n.w.pc, n.w.result);
+    if (n.w.valid && n.w.op == Op::FenceI)
+        rob.complete(n.w.rob_id, n.w.op, n.w.pc, 0);
 
     const auto& w = s.w;
     if (w.valid) {
-        if (w.op == Op::Csr)
-            rob.complete(w.rob_id, w.op, w.pc, csr_read(w.inst >> 20));
         rob.retire(w.rob_id, w.op, w.cause, tvec, epc, sample);
         if (w.control()) rob.squash_younger();
     }
@@ -1033,7 +1024,7 @@ void Core::tick() {
         status = 0x1800;
         tvec = epc = cause = 0;
         stats = {};
-        if (cfg.shadow_rob) rob.reset();
+        if (cfg.uses_rob()) rob.reset();
         uart.clear();
         if (rv64) counter = 0;
         else ++counter; // The RV32 RTL counts even on reset edges.
@@ -1073,6 +1064,8 @@ void Core::tick() {
         p.ic_refill = s.cache == RefillAddr || s.cache == RefillData;
     }
     p.second_word = s.second_word;
+    const uint64_t now = stats.cycles + 1; // unaffected by CSR writes to mcycle
+    if (cfg.uses_rob()) rob.begin(now, cfg.rob_wb_ports);
     const auto& w = s.w;
     const bool trap = w.valid && w.control();
     if (w.valid) {
@@ -1083,17 +1076,34 @@ void Core::tick() {
         p.ebreak = w.op == Op::Trap && w.cause == 3;
         p.mmio = w.memory() && !sram(w.addr);
         p.wen = w.write && w.rd() && w.op != Op::Trap;
+        const Word value = w.op == Op::Csr ? csr_read(w.inst >> 20) : w.result;
+        if (cfg.uses_rob() && w.op == Op::Csr && !rob.complete(w.rob_id, w.op, w.pc, value))
+            throw std::logic_error("retiring CSR denied first ROB port");
         if (p.wen) {
             p.rd = w.rd();
-            p.wdata = w.op == Op::Csr ? csr_read(w.inst >> 20) : w.result;
+            p.wdata = cfg.rob_wb_ports ? rob.read_result(w.rob_id, value) : value;
+            if (p.wdata != value) throw std::logic_error("ROB and W data disagree");
         }
         n.w.valid = false;
         n.lsu = Free;
     }
 
-    // Each M unit has a reserved completion slot. Its arithmetic can
-    // finish even when the oldest slot cannot advance to the LSU.
-    const uint64_t now = stats.cycles + 1; // unaffected by CSR writes to mcycle
+    // Resolve older memory responses before granting EX ports. The RV64IM
+    // response is registered, so it never depends on this edge's D.ready.
+    // A CSR in W and a returning load cannot overlap: CSR drains the
+    // ordered L1 pipe and the blocking LSU before it enters W.
+    if constexpr (rv64m) {
+        if (cfg.l1d && (s.lsu == Free || s.lsu == Complete)) advance_l1_pipe(n);
+        advance_bus(n, s.fetch == Waiting && s.cache != Response);
+        if (s.lsu >= DCProbe) advance_dcache(n);
+        else advance_store(n);
+        if (cfg.uses_rob() && n.w.valid && n.w.memory() &&
+            !rob.complete(n.w.rob_id, n.w.op, n.w.pc, n.w.result))
+            throw std::logic_error("unbuffered LSU response denied ROB port");
+    }
+
+    // The four ordered EX reservations double as finite holding slots.
+    // A ready result keeps requesting until accepted. No extra FIFO.
     unsigned count = 0;
     bool div_busy = false, csr_pending = false, control_pending = false;
     for (const Slot& x : s.x) {
@@ -1102,13 +1112,16 @@ void Core::tick() {
         csr_pending |= x.csr_write;
         control_pending |= x.control();
         div_busy |= x.op == Op::Div && x.ready_at > now;
+        if (cfg.uses_rob() && x.ready_at <= now && !rob.ready(x.rob_id) &&
+            !x.memory() && x.op != Op::Csr && x.op != Op::FenceI)
+            rob.complete(x.rob_id, x.op, x.pc, x.result);
         if (x.ready_at == now) {
             if (x.op == Op::Mul) p.mul_done_pc = x.pc;
             if (x.op == Op::Div) p.div_done_pc = x.pc;
         }
     }
-    // Newest producer wins, even if it is not ready and an older write
-    // to the same register is already available on the WB port.
+    // EX bypass reads the reserved result directly. It can feed the next
+    // instruction even while waiting for a ROB write port. Newest wins.
     auto operand = [&](unsigned reg, bool used) -> Word {
         if (!used || !reg || !s.d.valid) return 0;
         for (unsigned i = count; i > 0; --i) {
@@ -1151,6 +1164,8 @@ void Core::tick() {
                              (head.memory() && !cached);
     if (cfg.l1d && (s.data_miss || (in_pipe && (serializing || cfg.l1_blocking))))
         p.x_ready = 0;
+    if (cfg.rob_wb_ports && p.x_ready && head.valid && rob.blocks_exit(head.rob_id))
+        p.x_ready = 0;
     p.x_valid = head.valid && head.ready_at <= now;
     if (p.x_valid) p.x_pc = head.pc;
     const bool dequeue = p.x_valid && p.x_ready;
@@ -1192,7 +1207,6 @@ void Core::tick() {
     p.f_ready = !p.redirect && !s.trap_pending && (!s.d.valid || p.d_ready) &&
                 !hazard && !s.fence_pending;
 
-    if (cfg.l1d && (s.lsu == Free || s.lsu == Complete)) advance_l1_pipe(n);
     if (dequeue) {
         // Non-memory results follow older references through both registers
         // to avoid overtaking or a second WB port. Bypass when empty.
@@ -1235,13 +1249,6 @@ void Core::tick() {
             if (s.f.op == Op::FenceI) n.fence_pending = true;
         }
     }
-    // A direct read reserves the registered response, not IF/ID. There is
-    // never a second bus request competing for the same response slot.
-    const bool response_ready = s.fetch == Waiting &&
-        (rv64m ? s.cache != Response : (!s.f.valid || p.f_ready));
-    advance_bus(n, response_ready);
-    if (s.lsu >= DCProbe) advance_dcache(n);
-    else advance_store(n);
     if constexpr (rv64m) {
         if (cfg.predictor == Predictor::Tage) {
             const auto& query = prediction.direction.lookup.training;
@@ -1258,9 +1265,14 @@ void Core::tick() {
             }
         } else advance_im_fetch(n, prediction);
         if (cfg.predictor != Predictor::Btb) advance_history(n, branch, taken);
-    } else advance_fetch(n, response_ready);
+    } else {
+        const bool response_ready = s.fetch == Waiting && (!s.f.valid || p.f_ready);
+        advance_bus(n, response_ready);
+        advance_store(n);
+        advance_fetch(n, response_ready);
+    }
     if (branch || (jal && predict_jal)) train(result, taken);
-    if (cfg.shadow_rob) observe_rob(n, result, now);
+    if (cfg.uses_rob()) finish_rob(n, result);
     commit();
     if (!(rv64 && w.valid && w.csr_write && (w.inst >> 20) == 0xb00)) ++counter;
     s = n;
