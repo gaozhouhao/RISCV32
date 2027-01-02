@@ -1,0 +1,5 @@
+!*.sv
+!*.tcl
+!*.csv
+build/
+__pycache__/
