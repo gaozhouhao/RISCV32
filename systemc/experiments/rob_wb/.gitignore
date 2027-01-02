@@ -3,3 +3,4 @@
 !*.csv
 build/
 __pycache__/
+!asap7/libraries.sha256

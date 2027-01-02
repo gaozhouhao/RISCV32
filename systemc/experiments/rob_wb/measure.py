@@ -29,11 +29,7 @@ def resize(cells, lib):
                     break
 
 
-def measure(dest, lib, run, raw=False):
-    case = dest.name
-    root = dest.parents[1]
-    netlist = json.loads((dest / "mapped.json").read_text())
-    module = netlist["modules"]["wb"]
+def name_registers(module, case):
     labels = {}
     for name, net in module["netnames"].items():
         if case == "split-2" and name in CUT:
@@ -50,6 +46,15 @@ def measure(dest, lib, run, raw=False):
         assert name not in cells
         cells[name] = cell
     assert sum(n.startswith("ff_result_q_") for n in cells) == 1024
+    return cells
+
+
+def measure(dest, lib, run, raw=False):
+    case = dest.name
+    root = dest.parents[1]
+    netlist = json.loads((dest / "mapped.json").read_text())
+    module = netlist["modules"]["wb"]
+    cells = name_registers(module, case)
     if raw:
         dest = dest / "raw"
         dest.mkdir(exist_ok=True)

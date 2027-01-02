@@ -1,11 +1,12 @@
 """Run the same per-cycle test on RTL and on the mapped standard cells."""
 import os
+from pathlib import Path
 
 from vectors import vectors
 
 
 def verify(dest, args, run):
-    root = dest.parents[1]
+    root = Path(__file__).resolve().parent
     if not dest.name.startswith("rtl-"):
         options = "-seq 2 -prove-skip 1" if dest.name == "split-2" else ""
         run(dest, "equivalence", "yosys", "-Q", "-p",

@@ -1,11 +1,19 @@
-read_liberty $::env(LIBERTY)
+# Nangate45 uses ns. ASAP7 uses ps. Keep physical targets identical.
+if {[info exists ::env(ASAP7_LIBS)]} {
+    foreach lib $::env(ASAP7_LIBS) {read_liberty $lib}
+    set period 1000.0
+} else {
+    read_liberty $::env(LIBERTY)
+    set period 1.0
+}
+set slew [expr {$period * 0.05}]
 read_verilog gates.v
 link_design wb
-create_clock -name core -period 1.000 [get_ports clk]
-set_clock_transition 0.05 [get_clocks core]
+create_clock -name core -period $period [get_ports clk]
+set_clock_transition $slew [get_clocks core]
 set ins [get_ports {a b op alu_* old_* allocate issue issue_* meta retire reset status_only}]
 set_input_delay -clock core 0 $ins
-set_input_transition 0.05 $ins
+set_input_transition $slew $ins
 set_output_delay -clock core 0 [all_outputs]
 set_load 5 [all_outputs]
 check_setup -verbose
@@ -35,6 +43,6 @@ if {$::env(CASE) == "split-2"} {
     path alu $operands $result
 }
 report_check_types -max_transition -min_period -all_violators -digits 5 > drv.rpt
-set_clock_uncertainty -setup 0.100 [get_clocks core]
+set_clock_uncertainty -setup [expr {$period * 0.1}] [get_clocks core]
 path stress $launch $capture
 exit

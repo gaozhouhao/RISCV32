@@ -32,3 +32,7 @@ def generate(path, arch):
         expressions = ["({64{op == 4'd%d}} & (%s))" % (i, expr)
                        for i, expr in enumerate(choices)]
         print("    assign y = " + " |\n        ".join(expressions) + ";\nendmodule")
+
+
+if __name__ == "__main__":
+    generate(Path("fast.v"), sys.argv[1])
