@@ -37,6 +37,19 @@ def run(image, flags, variant, options):
         commits.append(tuple(None if counter and k == "wdata" else r[k] for k in arch))
     if image == "fill":
         assert output.splitlines()[0] == "K"
+    if image in ("roi", "boundary"):
+        roi = dict(x.split("=") for x in output.splitlines()[0].split()[1:])
+        start, stop = [i for i, c in enumerate(commits) if c[1] in (0x6a102013, 0x6a202013)]
+        body = commits[start+1:stop]
+        signature = 0
+        for c in body:
+            for v in c[:6]:
+                signature = ((signature ^ v) * 1099511628211) % (1 << 64)
+        assert int(roi["commit_signature"]) == signature
+        assert int(roi["retired_branches"]) == sum(c[1] & 127 == 0x63 for c in body)
+        if image == "boundary":
+            assert int(roi["branches"]) == (variant == "w")
+            assert int(roi["retired_branches"]) == 0
     return commits, rows, stats
 
 
@@ -134,6 +147,7 @@ check("muldiv", "m_pipeline", [])
 check("split", "wide64", [*cache, "--split-store", "--latency", "8"])
 check("fence", "flow64", [*l1, "--latency", "8"])
 check("roi", "interval64", [*cache, "--dcache", "--memory", "dram", "--roi"])
+check("boundary", "commit_boundary64", [*l1, "--roi"])
 check("stream", "l1d64", [*l1, "--ram-mib", "64", "--memory", "dram",
                            "--tage", "4", "--bp-late", "--bp-banks", "2",
                            "--bp-wbuf", "2", "--bp-xor-banks"])

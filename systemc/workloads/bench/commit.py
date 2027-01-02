@@ -5,7 +5,6 @@ import os
 from pathlib import Path
 import subprocess
 
-from gshare import INVARIANTS
 from rob import FLAGS
 from run import OUT, PROGRAMS, build, measure, save
 
@@ -14,9 +13,12 @@ def compare(name):
     flags = [*FLAGS, "--rob-wb", "2"]
     before = measure((name, "jal_on"), predictor_flags=flags)
     after = measure((name, "jal_on"), predictor_flags=[*flags, "--rob-commit"])
-    for key in INVARIANTS:
+    # The markers are retired instructions. EX counters can include a
+    # younger branch past the end marker when the old W path is longer.
+    for key in ("binary_sha256", "retired", "full_retired", "loads", "stores",
+                "retired_branches", "commit_signature"):
         if before[key] != after[key]:
-            raise ValueError(f"{name}: changed {key}")
+            raise ValueError(f"{name}: changed {key}: {before[key]} -> {after[key]}")
     for r in (before, after):
         if (r["rob_checked"] != r["retired"] or r["rob_peak"] > 16 or
                 r["rob_start"] + r["rob_allocated"] !=
@@ -30,7 +32,9 @@ def compare(name):
                head_cycles=after["cycles"], saved=before["cycles"]-after["cycles"],
                w_ipc=before["ipc"], head_ipc=after["ipc"],
                ipc_change_pct=100*(before["cycles"]/after["cycles"]-1),
-               binary_sha256=after["binary_sha256"])
+               binary_sha256=after["binary_sha256"], commit_signature=after["commit_signature"],
+               retired_branches=after["retired_branches"], w_resolved=before["branches"],
+               head_resolved=after["branches"])
     for key in ("rob_peak", "rob_direct", "rob_full_stalls", "rob_ordered_stalls",
                 "rob_detached_raw", "rob_head_wait", "rob_younger_ready", "wb_conflicts"):
         row[key] = after[key]

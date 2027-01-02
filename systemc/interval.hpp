@@ -44,6 +44,7 @@ class Interval {
     uint64_t issue{}, refill{}, redirect{}, front{};
     uint64_t queue_mem{}, queue_ex{}, load_raw{}, md_raw{}, div_busy{}, other{};
     uint64_t dc_lookup{}, dc_extra{}, lsu_other{}, branch_recovery{}, jump_recovery{};
+    uint64_t retired_branches{}, commit_signature{};
     bool recovering_jump{};
 public:
     void observe(const Sample& p, const Stats& s) {
@@ -60,6 +61,13 @@ public:
             return;
         }
         if (!active) return;
+        // EX can cross a retired marker by a different number of slots
+        // under W and ROB retirement. Compare the stream at commit instead.
+        if (p.commit) {
+            retired_branches += (p.inst & 127) == 0x63;
+            for (Word v : {p.pc, p.inst, p.npc, p.wen, p.rd, p.wdata})
+                commit_signature = (commit_signature ^ v) * 1099511628211ULL;
+        }
         // One issue slot per cycle. Prioritize an actual issue, then
         // an occupied decoder (full before RAW), then frontend starvation.
         if (p.d_valid) {
@@ -125,6 +133,7 @@ public:
         VALUE(jump_recovery); VALUE(queue_mem); VALUE(queue_ex); VALUE(load_raw);
         VALUE(md_raw); VALUE(div_busy); VALUE(other); VALUE(dc_lookup);
         VALUE(dc_extra); VALUE(lsu_other);
+        VALUE(retired_branches); VALUE(commit_signature);
 #undef VALUE
         report_rob(out, last.rob, first.rob, rob_peak);
         out << '\n';
