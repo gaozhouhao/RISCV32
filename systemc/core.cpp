@@ -304,22 +304,22 @@ Word Core::csr_read(Word addr) const {
     }
 }
 
-void Core::commit() {
-    const Slot& w = s.w;
-    if (!w.valid) return;
+void Core::commit(const CommitUnit::Action& w) {
+    if (!sample.commit) return;
     ++stats.retired;
     stats.loads += w.op == Op::Load;
     stats.stores += w.op == Op::Store;
     if (sample.wen) regs.at(sample.rd) = sample.wdata;
     if (w.op == Op::Trap) {
-        epc = w.pc;
+        epc = sample.pc;
         cause = w.cause;
         status = (status & ~Word(0x88)) | 0x1800 | ((status & 8) << 4);
     } else if (w.op == Op::Mret) {
         status = (status & ~Word(8)) | 0x1880 | ((status >> 4) & 8);
     } else if (w.csr_write) {
-        const Word addr = w.inst >> 20;
-        const Word value = w.f3() == 1 ? w.a : (csr_read(addr) | w.a);
+        const Word addr = sample.inst >> 20;
+        const Word value = cfg.rob_commit ? s.csr_data :
+            s.w.f3() == 1 ? s.w.a : (csr_read(addr) | s.w.a);
         switch (addr) {
         case 0x300: status = value; break;
         case 0x305: tvec = value; break;
@@ -513,6 +513,10 @@ void Core::advance_l1_pipe(State& n) {
     auto& set = l1.array[L1Data::index(s.tag.addr)];
     for (auto& line : set.lines) {
         if (line.valid && line.base_addr == DCache::aligned(s.tag.addr)) {
+            // EX admits only irrevocable requests, in order. A miss in
+            // the preceding data slot returned above without writing.
+            if (cfg.rob_commit && n.data.op == Op::Store)
+                rob.check_store(n.data.rob_id, s.data.valid ? 1u << s.data.rob_id : 0);
             access_word(n.data, line);
             return;
         }
@@ -591,6 +595,7 @@ void Core::advance_l1_miss(State& n) {
     case L1Select:
         if (!line.valid || line.base_addr != DCache::aligned(s.w.addr))
             throw std::logic_error("L1 refill lost before retry");
+        if (cfg.rob_commit && n.w.op == Op::Store) rob.check_store(n.w.rob_id, 0);
         access_word(n.w, line);
         n.lsu = L1Return;
         return;
@@ -605,7 +610,7 @@ void Core::advance_l1_miss(State& n) {
 }
 
 void Core::advance_dcache(State& n) {
-    ++stats.dc_busy;
+    if (!cfg.rob_commit || !sample.commit) ++stats.dc_busy;
     if (s.lsu >= L1Scan) {
         advance_l1_miss(n);
         return;
@@ -860,10 +865,9 @@ void Core::advance_fetch(State& n, bool ready) {
 // RV64IM: a registered response between the synchronous I-cache and IF/ID.
 // An accepted request owns that slot until it is consumed or discarded.
 // At most one outstanding miss (or one uncached request) can own the port.
-void Core::advance_im_fetch(State& n, const Prediction& prediction) {
+void Core::advance_im_fetch(State& n, const Prediction& prediction, bool fence) {
     const bool response = s.cache == Response;
     const bool outstanding = s.fetch != Idle && !response;
-    const bool fence = s.w.valid && s.w.op == Op::FenceI;
     const bool kill = sample.redirect || fence;
     // In two-stage mode the bank reads are sampled with the base read.
     // Only the base drives this cycle's speculative PC. The registered
@@ -891,7 +895,7 @@ void Core::advance_im_fetch(State& n, const Prediction& prediction) {
     }
     if (kill) {
         n.f.valid = n.exception_pending = false;
-        n.fetch_pc = fence ? s.w.next : sample.target;
+        n.fetch_pc = fence ? sample.npc : sample.target;
         n.stale = outstanding;
         if (fence) n.fence = Drain;
     } else if (sample.f_ready) {
@@ -987,9 +991,10 @@ void Core::advance_im_fetch(State& n, const Prediction& prediction) {
 
 // The newly issued ALU result is the youngest writeback candidate.
 // Its EX slot has already been reserved, even if all ports are busy.
-void Core::finish_rob(State& n, const Slot& u) {
+void Core::finish_rob(State& n, const Slot& u, const CommitUnit::Action& action) {
     if (u.valid) {
-        rob.issue(u.rob_id, u.pc, u.inst, u.op, u.next, u.cause);
+        rob.issue(u.rob_id, u.pc, u.inst, u.op, u.next, u.cause,
+                  u.memory() && !sram(u.addr), u.csr_write);
         if (!u.memory() && u.op != Op::Mul && u.op != Op::Div &&
             u.op != Op::FenceI && u.op != Op::Csr)
             rob.complete(u.rob_id, u.op, u.pc, u.result);
@@ -997,11 +1002,13 @@ void Core::finish_rob(State& n, const Slot& u) {
     if (n.w.valid && n.w.op == Op::FenceI)
         rob.complete(n.w.rob_id, n.w.op, n.w.pc, 0);
 
-    const auto& w = s.w;
-    if (w.valid) {
-        rob.retire(w.rob_id, w.op, w.cause, tvec, epc, sample);
-        if (w.control()) rob.squash_younger();
+    if (sample.commit) {
+        rob.retire(action.id, action.op, action.cause, tvec, epc, sample);
+        if (action.redirect()) rob.squash_younger();
+        if (cfg.rob_commit && sample.wen) writers.retire(sample.rd, action.id);
     }
+    // A younger write on this same edge wins over the retirement clear.
+    if (cfg.rob_commit && u.valid && u.write) writers.issue(u.rd(), u.rob_id, u.op);
     if (sample.f_valid && sample.f_ready) {
         auto& d = n.d;
         d.rob_id = rob.allocate(d.pc, d.inst, d.op, d.write ? d.rd() : 0);
@@ -1009,7 +1016,13 @@ void Core::finish_rob(State& n, const Slot& u) {
     // An outstanding memory operation owns W even when W.valid is low.
     unsigned live = n.d.valid + n.tag.valid + n.data.valid + (n.w.valid || n.lsu != Free);
     for (const auto& x : n.x) live += x.valid;
-    rob.end(stats.rob, live);
+    if (cfg.rob_commit) {
+        auto tag = [](const Slot& slot) { return slot.valid ? 1u << slot.rob_id : 0u; };
+        unsigned owners = tag(n.d) | tag(n.tag) | tag(n.data) | tag(n.w);
+        if (n.lsu != Free) owners |= 1u << n.w.rob_id;
+        for (const auto& x : n.x) owners |= tag(x);
+        rob.end_active(stats.rob, owners, live);
+    } else rob.end(stats.rob, live);
 }
 
 void Core::tick() {
@@ -1025,6 +1038,7 @@ void Core::tick() {
         tvec = epc = cause = 0;
         stats = {};
         if (cfg.uses_rob()) rob.reset();
+        writers = {};
         uart.clear();
         if (rv64) counter = 0;
         else ++counter; // The RV32 RTL counts even on reset edges.
@@ -1047,28 +1061,15 @@ void Core::tick() {
     p.owner = s.owner;
     p.cache_state = s.cache;
     p.lsu_state = s.lsu;
-    if constexpr (rv64m) {
-        p.lsu_busy = s.lsu != Free && s.lsu != Complete;
-        if (cfg.l1d) {
-            // A hit can overlap retirement. Count only unhidden WB bubbles
-            // in dc_busy, and the full union of active cycles in l1_active.
-            const bool probing = (s.tag.valid && s.tag.memory()) ||
-                                 (s.data.valid && s.data.memory());
-            p.l1_active = probing || s.lsu >= DCProbe;
-            stats.l1_active += p.l1_active;
-            if (probing && !s.w.valid && s.lsu == Free) {
-                p.dc_lookup = p.lsu_busy = true;
-                ++stats.dc_busy;
-            }
-        } else p.dc_lookup = s.lsu == DCProbe && !s.dc_retry;
-        p.ic_refill = s.cache == RefillAddr || s.cache == RefillData;
-    }
-    p.second_word = s.second_word;
     const uint64_t now = stats.cycles + 1; // unaffected by CSR writes to mcycle
-    if (cfg.uses_rob()) rob.begin(now, cfg.rob_wb_ports);
+    if (cfg.uses_rob()) rob.begin(now, cfg.write_ports());
     const auto& w = s.w;
-    const bool trap = w.valid && w.control();
-    if (w.valid) {
+    CommitUnit::Action action;
+    if (cfg.rob_commit) {
+        action = CommitUnit::select(rob, tvec, epc, p);
+        stats.rob.head_commit = true;
+    } else if (w.valid) {
+        action = {w.rob_id, w.op, w.cause, w.csr_write};
         p.commit = 1;
         p.pc = w.pc;
         p.inst = w.inst;
@@ -1081,17 +1082,37 @@ void Core::tick() {
             throw std::logic_error("retiring CSR denied first ROB port");
         if (p.wen) {
             p.rd = w.rd();
-            p.wdata = cfg.rob_wb_ports ? rob.read_result(w.rob_id, value) : value;
+            p.wdata = cfg.write_ports() ? rob.read_result(w.rob_id, value) : value;
             if (p.wdata != value) throw std::logic_error("ROB and W data disagree");
         }
+    }
+    const bool trap = action.redirect();
+    // In active mode W is just the registered response/bypass. Its lifetime
+    // is independent of which instruction the ROB retires.
+    if (w.valid) {
         n.w.valid = false;
         n.lsu = Free;
     }
 
-    // Resolve older memory responses before granting EX ports. The RV64IM
-    // response is registered, so it never depends on this edge's D.ready.
-    // A CSR in W and a returning load cannot overlap: CSR drains the
-    // ordered L1 pipe and the blocking LSU before it enters W.
+    if constexpr (rv64m) {
+        p.lsu_busy = s.lsu != Free && s.lsu != Complete;
+        if (cfg.l1d) {
+            // A hit can overlap retirement. Count only unhidden WB bubbles
+            // in dc_busy, and the full union of active cycles in l1_active.
+            const bool probing = (s.tag.valid && s.tag.memory()) ||
+                                 (s.data.valid && s.data.memory());
+            p.l1_active = probing || s.lsu >= DCProbe;
+            stats.l1_active += p.l1_active;
+            if (probing && !p.commit && s.lsu == Free) {
+                p.dc_lookup = p.lsu_busy = true;
+                ++stats.dc_busy;
+            }
+        } else p.dc_lookup = s.lsu == DCProbe && !s.dc_retry;
+        p.ic_refill = s.cache == RefillAddr || s.cache == RefillData;
+    }
+    p.second_word = s.second_word;
+    // The registered LSU response has priority over EX port requests.
+    // CSR reads run only at the head, once older memory operations drain.
     if constexpr (rv64m) {
         if (cfg.l1d && (s.lsu == Free || s.lsu == Complete)) advance_l1_pipe(n);
         advance_bus(n, s.fetch == Waiting && s.cache != Response);
@@ -1112,6 +1133,15 @@ void Core::tick() {
         csr_pending |= x.csr_write;
         control_pending |= x.control();
         div_busy |= x.op == Op::Div && x.ready_at > now;
+        if (cfg.rob_commit && x.op == Op::Csr && x.rob_id == rob.head() &&
+            !rob.ready(x.rob_id)) {
+            // A single serialized read/modify register. Neither CSR state
+            // nor the integer register file changes until the next edge.
+            const Word old = csr_read(x.inst >> 20);
+            n.csr_data = x.f3() == 1 ? x.a : old | x.a;
+            if (!rob.complete(x.rob_id, x.op, x.pc, old))
+                throw std::logic_error("head CSR denied write port");
+        }
         if (cfg.uses_rob() && x.ready_at <= now && !rob.ready(x.rob_id) &&
             !x.memory() && x.op != Op::Csr && x.op != Op::FenceI)
             rob.complete(x.rob_id, x.op, x.pc, x.result);
@@ -1122,6 +1152,7 @@ void Core::tick() {
     }
     // EX bypass reads the reserved result directly. It can feed the next
     // instruction even while waiting for a ROB write port. Newest wins.
+    bool detached_wait = false;
     auto operand = [&](unsigned reg, bool used) -> Word {
         if (!used || !reg || !s.d.valid) return 0;
         for (unsigned i = count; i > 0; --i) {
@@ -1131,6 +1162,21 @@ void Core::tick() {
             p.raw_stall = 1;
             p.raw_load |= x.op == Op::Load;
             p.raw_md |= x.op == Op::Mul || x.op == Op::Div;
+            return 0;
+        }
+        if (cfg.rob_commit) {
+            const auto& writer = writers[reg];
+            if (!writer.valid) return regs.at(reg);
+            if (p.wen && action.id == writer.id) return p.wdata;
+            if (w.valid && w.op == Op::Load && w.rob_id == writer.id) return w.result;
+            for (const auto& x : s.bypass)
+                if (x.valid && x.id == writer.id) return x.data;
+            detached_wait |= writer.op != Op::Load && writer.op != Op::Csr;
+            // No extra ROB source ports. A result that has left EX waits
+            // for the single architectural write port if no bypass remains.
+            p.raw_stall = 1;
+            p.raw_load |= writer.op == Op::Load;
+            p.raw_md |= writer.op == Op::Mul || writer.op == Op::Div;
             return 0;
         }
         if (cfg.l1d) {
@@ -1153,9 +1199,8 @@ void Core::tick() {
     const Word a = operand(s.d.rs1(), s.d.use1);
     const Word b = operand(s.d.rs2(), s.d.use2);
     const Slot& head = s.x.front();
-    // One LS/WB register. The old entry commits from s.w while the next
-    // one is latched in n.w. A pending memory transaction keeps ownership
-    // through the edge that captures its final response.
+    // W retains a pending transaction through the final response edge.
+    // Only the legacy path routes non-memory results through it.
     p.x_ready = rv64m ? !trap && (s.lsu == Free || s.lsu == Complete)
                       : s.lsu == Free && !w.valid;
     const bool cached = head.valid && head.memory() && sram(head.addr);
@@ -1164,12 +1209,32 @@ void Core::tick() {
                              (head.memory() && !cached);
     if (cfg.l1d && (s.data_miss || (in_pipe && (serializing || cfg.l1_blocking))))
         p.x_ready = 0;
-    if (cfg.rob_wb_ports && p.x_ready && head.valid && rob.blocks_exit(head.rob_id))
+    const bool direct = cfg.rob_commit && !head.memory() && head.op != Op::FenceI;
+    if (cfg.rob_commit && head.valid) {
+        if (direct) {
+            // Ordinary results never enter the ordered LSU. An exception
+            // remains in EX as an issue barrier until its precise redirect.
+            p.x_ready = !trap && !head.control() &&
+                        (head.op != Op::Csr || rob.ready(head.rob_id));
+        } else if (!cached || (head.op == Op::Store && !cfg.l1d)) {
+            // MMIO, non-pipelined stores and FENCE.I must own the head
+            // after this edge. The in-order L1 pipe has its own guard:
+            // faults resolve in EX, controls block younger issue and an
+            // older miss freezes the next tag before it can mutate data.
+            const unsigned next = (rob.head() + p.commit) % Rob::capacity;
+            if (next != head.rob_id || trap) {
+                stats.rob.ordered_stalls += !!p.x_ready;
+                p.x_ready = 0;
+            }
+        }
+    }
+    if (cfg.write_ports() && p.x_ready && head.valid && rob.blocks_exit(head.rob_id))
         p.x_ready = 0;
     p.x_valid = head.valid && head.ready_at <= now;
     if (p.x_valid) p.x_pc = head.pc;
     const bool dequeue = p.x_valid && p.x_ready;
     const bool full = count == s.x.size() && !dequeue;
+    stats.rob.detached_raw += detached_wait;
     p.ex_count = count;
     p.full_stall = s.d.valid && full;
     p.div_stall = s.d.valid && s.d.op == Op::Div && div_busy;
@@ -1203,11 +1268,17 @@ void Core::tick() {
     p.f_valid = s.f.valid && !p.redirect;
     if (p.f_valid) p.f_pc = s.f.pc;
     const bool hazard = p.f_valid && (s.f.inst == 0x73 || s.f.op == Op::Mret) &&
-        ((s.d.valid && s.d.csr_write) || csr_pending || (w.valid && w.csr_write));
+        ((s.d.valid && s.d.csr_write) || csr_pending || action.csr_write);
     p.f_ready = !p.redirect && !s.trap_pending && (!s.d.valid || p.d_ready) &&
                 !hazard && !s.fence_pending;
 
-    if (dequeue) {
+    if (cfg.rob_commit && rob.size() == Rob::capacity && !p.commit) {
+        stats.rob.full_stalls += p.f_valid && p.f_ready;
+        p.f_ready = 0;
+    }
+
+    if (dequeue && !direct) {
+        if (cfg.rob_commit) rob.dispatch_lsu(head.rob_id);
         // Non-memory results follow older references through both registers
         // to avoid overtaking or a second WB port. Bypass when empty.
         const bool staged = cfg.l1d && (cached || in_pipe);
@@ -1233,6 +1304,21 @@ void Core::tick() {
             n.l1_set = n.dc_set = 0;
         } else if (head.op == Op::Load) n.lsu = LoadAddr;
         else if (head.op == Op::Store) n.lsu = StoreReq;
+    }
+    if (cfg.rob_commit) {
+        // No extra ROB read ports. Eviction is safe: the scoreboard then
+        // blocks the consumer until retirement. Invalidate before tag reuse.
+        if (p.commit)
+            for (auto& x : n.bypass)
+                if (x.id == action.id) x.valid = false;
+        if (dequeue && direct && head.write && head.rd() && head.op != Op::Csr &&
+            !(p.commit && head.rob_id == action.id)) {
+            n.bypass[1] = n.bypass[0];
+            n.bypass[0] = {true, head.rob_id, head.result};
+        }
+    }
+    if (dequeue) {
+        if (direct) ++stats.rob.direct;
         for (unsigned i = 1; i < count; ++i) n.x[i-1] = s.x[i];
         n.x[--count].valid = false;
     }
@@ -1256,14 +1342,14 @@ void Core::tick() {
                                        : TagePorts::Writes{};
             const auto plan = directions.ports.plan(query, writes);
             p.bp_port_busy = plan.blocked || (cfg.shared_direction_port && branch);
-            advance_im_fetch(n, prediction);
+            advance_im_fetch(n, prediction, action.op == Op::FenceI);
             directions.ports.clock(query, writes, plan, p, stats);
             if (writes.mask) {
                 if (n.d.valid) writes.bypass(n.d.direction.lookup.training);
                 if (n.f.valid) writes.bypass(n.f.direction.lookup.training);
                 if (n.fetch != Idle && !n.stale) writes.bypass(n.fetch_direction.lookup.training);
             }
-        } else advance_im_fetch(n, prediction);
+        } else advance_im_fetch(n, prediction, action.op == Op::FenceI);
         if (cfg.predictor != Predictor::Btb) advance_history(n, branch, taken);
     } else {
         const bool response_ready = s.fetch == Waiting && (!s.f.valid || p.f_ready);
@@ -1272,9 +1358,9 @@ void Core::tick() {
         advance_fetch(n, response_ready);
     }
     if (branch || (jal && predict_jal)) train(result, taken);
-    if (cfg.uses_rob()) finish_rob(n, result);
-    commit();
-    if (!(rv64 && w.valid && w.csr_write && (w.inst >> 20) == 0xb00)) ++counter;
+    if (cfg.uses_rob()) finish_rob(n, result, action);
+    commit(action);
+    if (!(rv64 && action.csr_write && (p.inst >> 20) == 0xb00)) ++counter;
     s = n;
     ++stats.cycles;
     stats.branches += branch;

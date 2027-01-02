@@ -8,7 +8,7 @@ for op in mul mulh mulhsu mulhu mulw div divu rem remu divw divuw remw remuw; do
     src="$suite/rv64i_m/M/src/$op-01.S"
     bash tests/compile64.sh "$dir/$op" -march=rv64im_zicsr_zifencei -I"$suite/env" tests/start64.S "$src"
     expected=$(grep -c "^TEST_RR_OP($op," "$src")
-    for mode in direct cache ysyx-dram dcache l1d gshare tage tournament loop banks rob wb1 wb2 wb3; do
+    for mode in direct cache ysyx-dram dcache l1d gshare tage tournament loop banks rob wb1 wb2 wb3 commit; do
         flags=()
         if [[ $mode == cache ]]; then flags=(--cache --latency 8 --split-store); fi
         if [[ $mode == ysyx-dram ]]; then flags=(--ysyx-icache --memory dram --split-store); fi
@@ -24,11 +24,13 @@ for op in mul mulh mulhsu mulhu mulw div divu rem remu divw divuw remw remuw; do
         if [[ $mode == banks ]]; then
             flags=(--cache --lines 2048 --l1d --memory dram --tage 4 --bp-late --bp-banks 2 --bp-wbuf 2)
         fi
-        if [[ $mode == rob || $mode == wb* ]]; then
+        if [[ $mode == rob || $mode == wb* || $mode == commit ]]; then
             flags=(--cache --lines 2048 --l1d --memory dram --tage 4 --bp-late
                    --bp-banks 2 --bp-wbuf 2 --bp-xor-banks)
             if [[ $mode == rob ]]; then
                 flags+=(--shadow-rob)
+            elif [[ $mode == commit ]]; then
+                flags+=(--rob-commit)
             else
                 flags+=(--rob-wb "${mode#wb}")
             fi

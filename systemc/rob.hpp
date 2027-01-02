@@ -5,7 +5,7 @@
 #include <string>
 
 namespace rv {
-// 16 physical slots. The original W stage still controls retirement.
+// 16 physical slots. Retirement is selected either by W or by CommitUnit.
 // Zero data ports selects the original unthrottled shadow observer.
 class Rob {
 public:
@@ -15,10 +15,12 @@ public:
         Beat inst{};
         Op op{};
         unsigned rd{}; // zero = no architectural integer write
+        bool mmio{}, csr_write{};
     };
     struct Events {
         unsigned alloc{}, issue{}, complete{}, retire{}, squash{};
         unsigned request{}, grant{}, denied{};
+        unsigned lsu_start{}, store_write{};
         bool x_blocked{};
         Beat alloc_inst{};
         unsigned alloc_rd{};
@@ -60,7 +62,7 @@ public:
     const Events& edge() const { return events; }
 
     // Allocate once at the accepted F -> D transfer, after any removal
-    // this cycle. Overflow is a model error, never a reason to stall IF.
+    // this cycle. Active retirement applies backpressure before this call.
     unsigned allocate(Word pc, Beat inst, Op op, unsigned rd) {
         const unsigned id = tail_, bit = 1u << id;
         require(!events.alloc && count_ < capacity && !(valid_ & bit), "overflow", id);
@@ -74,7 +76,8 @@ public:
         return id;
     }
 
-    void issue(unsigned id, Word pc, Beat inst, Op op, Word next, Word cause) {
+    void issue(unsigned id, Word pc, Beat inst, Op op, Word next, Word cause,
+               bool mmio = false, bool csr_write = false) {
         auto& e = lookup(id);
         const unsigned bit = 1u << id;
         require(!events.issue && !(issued_ & bit) && e.pc == pc && e.inst == inst,
@@ -87,6 +90,8 @@ public:
         require(e.op == op, "operation changed", id);
         e.next = next;
         e.cause = cause;
+        e.mmio = mmio;
+        e.csr_write = csr_write;
         issued_ |= bit;
         events.issue = bit;
     }
@@ -116,13 +121,35 @@ public:
 
     bool ready(unsigned id) const { return done_ & (1u << id); }
 
+    // Exclude current-edge completions even if queried after arbitration.
+    const Entry* done_head() const {
+        const unsigned bit = 1u << head_;
+        return (valid_ & done_ & ~events.complete & bit) ? &entries[head_] : nullptr;
+    }
+
+    void dispatch_lsu(unsigned id) {
+        events.lsu_start = 1u << id;
+    }
+
+    // Diagnostic only. Stores cannot pass an exception in this in-order
+    // machine. At the actual L1 write edge, every older slot must already
+    // be done or be the guaranteed hit returning from the data register.
+    void check_store(unsigned id, unsigned returning) {
+        const unsigned bit = 1u << id;
+        const unsigned older = ((bit - 1) ^ ((1u << head_) - 1)) ^
+                               (id < head_ ? (1u << capacity) - 1 : 0);
+        require(!events.store_write && (issued_ & bit) && lookup(id).op == Op::Store &&
+                !(older & ~(done_ | returning)), "unsafe L1 store", id);
+        events.store_write = bit;
+    }
+
     bool blocks_exit(unsigned id) {
         events.x_blocked = (events.denied & (1u << id)) != 0;
         return events.x_blocked;
     }
 
-    // The existing in-order W slot selects the read address. A CSR sampled
-    // on this very edge needs write-through, not a second array read.
+    // The legacy W path can sample a CSR on this same edge. Active
+    // retirement always reads registered results, including CSR reads.
     Word read_result(unsigned id, Word bypass) const {
         require(id == head_ && ready(id) && entries[id].rd, "read before writeback", id);
         return (events.grant & (1u << id)) ? bypass : values[id];
@@ -155,6 +182,15 @@ public:
         events.squash = valid_;
         tail_ = head_;
         count_ = valid_ = 0;
+    }
+
+    // Completed instructions may now live only in the ROB. Every other
+    // reservation still needs a distinct owner in D, EX or the LSU.
+    void end_active(RobStats& r, unsigned owners, unsigned live) {
+        require(!(owners & ~valid_) && unsigned(__builtin_popcount(owners)) == live,
+                "invalid or duplicate pipeline owner", head_);
+        require(!(valid_ & ~done_ & ~owners), "lost incomplete instruction", head_);
+        end(r, live + __builtin_popcount(valid_ & ~owners));
     }
 
     void end(RobStats& r, unsigned pipeline_live) {

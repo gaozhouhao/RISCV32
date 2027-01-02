@@ -17,6 +17,11 @@ inline void report_rob(std::ostream& out, const RobStats& last, const RobStats& 
         << " rob_full=" << last.full - first.full
         << " rob_head_wait=" << last.head_wait - first.head_wait
         << " rob_younger_ready=" << last.younger_ready - first.younger_ready;
+    if (last.head_commit)
+        out << " rob_commit=1 rob_direct=" << last.direct - first.direct
+            << " rob_detached_raw=" << last.detached_raw - first.detached_raw
+            << " rob_full_stalls=" << last.full_stalls - first.full_stalls
+            << " rob_ordered_stalls=" << last.ordered_stalls - first.ordered_stalls;
     if (last.ports) {
         out << " wb_ports=" << last.ports << " wb_start=" << first.pending
             << " wb_pending=" << last.pending << " wb_produced=" << last.produced - first.produced
@@ -79,7 +84,7 @@ public:
         }
         // Independent retirement-side partition. Never add these counts
         // to the issue-side categories.
-        if (p.lsu_busy) {
+        if (p.lsu_busy && !(s.rob.head_commit && p.commit)) {
             if (p.commit) throw std::logic_error("retired while LSU blocked");
             if (s.dc_busy == last.dc_busy) ++lsu_other;
             else if (p.dc_lookup) ++dc_lookup;

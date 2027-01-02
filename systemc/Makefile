@@ -52,7 +52,7 @@ regression64: check64
 
 .PHONY: rv64im check64im regression64im
 rv64im: build/rv64imsc
-check64im: rv64im check-memory check-dcache check-interval check-l1d check-btb check-jal check-gshare check-predictors check-loop check-banks check-rob check-rob-wb
+check64im: rv64im check-memory check-dcache check-interval check-l1d check-btb check-jal check-gshare check-predictors check-loop check-banks check-rob check-rob-wb check-commit
 	bash tests/check64im.sh
 regression64im: check64im
 	bash tests/regression64im.sh
@@ -149,3 +149,9 @@ bench-int-base: rv64im
 	python3 -B workloads/bench/run.py --base-only --jobs $(BENCH_JOBS)
 bench-int: rv64im
 	python3 -B workloads/bench/run.py --jobs $(BENCH_JOBS)
+
+.PHONY: check-commit bench-commit
+check-commit: rv64im
+	python3 -B tests/check_commit.py
+bench-commit: rv64im
+	python3 -B workloads/bench/commit.py --jobs $(BENCH_JOBS)

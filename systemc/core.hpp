@@ -4,7 +4,7 @@
 #include "loop_predictor.hpp"
 #include "memory_timing.hpp"
 #include "dcache.hpp"
-#include "rob.hpp"
+#include "commit.hpp"
 #include <systemc>
 
 namespace rv {
@@ -51,9 +51,17 @@ private:
                L1Scan, L1Drain, L1Fill, L1Retry, L1Select, L1Return };
     enum Client { None, Data, Instr };
     enum Cache { Lookup, Response, RefillAddr = 3, RefillData };
+    struct Bypass {
+        bool valid{};
+        uint8_t id{};
+        Word data{};
+    };
     struct State {
         // Pipeline registers at IF/ID, ID/EX, EX/LS and LS/WB.
-        Slot f, d, w;
+        Slot f, d, w; // In ROB commit mode W holds only LSU/fence transactions.
+        Word csr_data{}; // one serialized CSR write, applied only on retirement
+        // Replaces the two non-memory bypass positions formerly in tag/data.
+        std::array<Bypass, 2> bypass{};
         // Two ordered registers ahead of the existing single WB port.
         Slot tag, data;
         bool data_miss{}, l1_wb{};
@@ -93,6 +101,7 @@ private:
     struct Line { bool valid{}; Word number{}; std::array<Beat, 4> data{}; };
     Config cfg;
     Rob rob;
+    PendingWrites writers;
     Memory ram;
     DCache dc;
     L1Data l1;
@@ -113,7 +122,7 @@ private:
     Prediction predict(Word pc) const;
     void train(const Slot& x, bool taken);
     Word csr_read(Word addr) const;
-    void commit();
+    void commit(const CommitUnit::Action& action);
     uint64_t reserve_ram(State& next, Word addr, bool write, unsigned beats);
     void advance_bus(State& next, bool response_ready);
     void advance_dcache(State& next);
@@ -124,8 +133,8 @@ private:
     void advance_l1_miss(State& next);
     void advance_store(State& next);
     void advance_fetch(State& next, bool response_ready);
-    void advance_im_fetch(State& next, const Prediction& prediction);
-    void finish_rob(State& next, const Slot& issued);
+    void advance_im_fetch(State& next, const Prediction& prediction, bool fence);
+    void finish_rob(State& next, const Slot& issued, const CommitUnit::Action& action);
     void tick();
 };
 } // namespace rv

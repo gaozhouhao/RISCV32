@@ -150,6 +150,7 @@ int sc_main(int argc, char** argv) try {
         else if (key == "--split-store") cfg.split_store = true;
         else if (rv64m && key == "--ysyx-icache") cfg.cache = cfg.ysyx_icache = true;
         else if (rv64m && key == "--roi") roi = true;
+        else if (rv64m && key == "--rob-commit") cfg.rob_commit = true;
         else if (rv64m && key == "--shadow-rob") cfg.shadow_rob = true;
         else if (rv64m && key == "--check-shadow-rob") cfg.shadow_rob = check_shadow = true;
         else if (rv64m && key == "--rob-wb" && i+1 < argc) {
@@ -240,8 +241,8 @@ int sc_main(int argc, char** argv) try {
         throw std::runtime_error("choose either row or XOR interleaving");
     if ((wbuf_set || cfg.bp_no_elide || cfg.bp_row_banks || cfg.bp_xor_banks) && !cfg.bp_banks)
         throw std::runtime_error("buffer and banking options require --bp-banks");
-    if (cfg.rob_wb_ports && cfg.shadow_rob)
-        throw std::runtime_error("--rob-wb and shadow ROB modes are mutually exclusive");
+    if (cfg.write_ports() && cfg.shadow_rob)
+        throw std::runtime_error("--rob-wb/--rob-commit and shadow ROB modes are mutually exclusive");
     if (cfg.history_bits > 32)
         throw std::runtime_error("--ghr must be between 0 and 32");
     if (cfg.pht_entries < 2 || cfg.pht_entries > 65536 || (cfg.pht_entries & (cfg.pht_entries - 1)))
@@ -268,7 +269,7 @@ int sc_main(int argc, char** argv) try {
         throw std::runtime_error(rv64m ?
             "usage: IMAGE.bin [--cache | --ysyx-icache] [--lines N] [--memory fixed|dram] "
             "[--l1d | --l1d-blocking] [--dcache | --dcache-mib N] [--dc-latency N] [--ram-mib N] [--roi] "
-            "[--shadow-rob | --check-shadow-rob | --rob-wb N] "
+            "[--shadow-rob | --check-shadow-rob | [--rob-commit] [--rob-wb N]] "
             "[--latency N] [--write-latency N] [--beat-gap N] [--split-store] "
             "[--activate N --precharge N --turnaround N] [--bp N] [--no-jal-btb] "
             "[--gshare] [--ghr N] [--pht N] [--tage KiB | --tournament KiB] [--bp-late] [--loop N] [--bp-1rw] "
@@ -294,8 +295,9 @@ int sc_main(int argc, char** argv) try {
         if (cfg.uses_rob())
             csv << ",rob_head,rob_tail,rob_count,rob_valid,rob_done,rob_alloc,rob_issue,"
                    "rob_complete,rob_retire,rob_squash,rob_alloc_inst,rob_alloc_rd";
-        if (cfg.rob_wb_ports)
+        if (cfg.write_ports())
             csv << ",wb_request,wb_grant,wb_denied,wb_x_blocked";
+        if (cfg.rob_commit) csv << ",rob_lsu_start,rob_store_write";
         csv << '\n';
     }
 #ifdef LOCKSTEP
@@ -338,8 +340,9 @@ int sc_main(int argc, char** argv) try {
                     << ',' << r.valid() << ',' << r.done() << ',' << e.alloc << ',' << e.issue
                     << ',' << e.complete << ',' << e.retire << ',' << e.squash
                     << ',' << e.alloc_inst << ',' << e.alloc_rd;
-                if (cfg.rob_wb_ports)
+                if (cfg.write_ports())
                     csv << ',' << e.request << ',' << e.grant << ',' << e.denied << ',' << e.x_blocked;
+                if (cfg.rob_commit) csv << ',' << e.lsu_start << ',' << e.store_write;
             }
             csv << '\n';
         }
